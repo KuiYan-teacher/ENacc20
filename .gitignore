@@ -1,0 +1,25 @@
+# 编译产物
+*_build/
+Wsl_build/
+wsl_build/
+arm_build/
+*.o
+*.moc
+moc_*.cpp
+Makefile
+
+# 大文件和文档
+*.pdf
+*.zip
+*.docx
+Filedocument/
+~$*
+
+# IDE
+.vscode/
+.idea/
+*.pro.user
+*.log
+
+# 内核文件
+WSL2-Linux-Kernel*

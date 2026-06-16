@@ -1,0 +1,85 @@
+# =============================================================================
+# ACC20 编译产物和临时文件
+# =============================================================================
+
+# Qt/MOC 生成的文件
+moc_*.cpp
+moc_*.o
+moc_predefs.h
+*.moc
+qmake_all
+
+# Makefile (由 qmake/moc 自动生成)
+Makefile
+Makefile.*
+
+# Qt Creator 用户文件
+*.pro.user
+*.pro.user.*
+
+# qmake 缓存
+.qmake.stash
+
+# 编译产物目录
+*_build/
+*_build
+Wsl_build/
+wsl_build/
+arm_build/
+ARM_build/
+Debug/
+Release/
+build/
+
+# 编译生成的可执行文件
+DpuBridge
+DpuEcr
+DpuEsu
+DpuDgu
+DpuLtu
+DpuLocal
+DpuMei
+DpuRpmu
+SystemTest
+
+# 目标文件
+*.o
+*.obj
+*.a
+*.so
+*.dll
+*.exe
+
+# Windows 临时文件
+~$*.docx
+~$*.xlsx
+~$*.pptx
+Thumbs.db
+Desktop.ini
+
+# IDE 生成文件
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# 日志文件
+*.log
+
+# 大文件 (需要单独管理)
+*.pdf
+*.zip
+*.docx
+WSL2-Linux-Kernel*.zip
+
+# 文档目录 (参考文档单独管理)
+Filedocument/
+
+# INI 运行时配置 (根据需要保留或删除)
+# 如果配置文件由程序动态生成并存储运行时状态，可以考虑忽略
+# *config.ini
