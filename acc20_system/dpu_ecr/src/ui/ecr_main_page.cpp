@@ -5,11 +5,17 @@
 #include <QVBoxLayout>
 #include <QGroupBox>
 #include <QMessageBox>
+#include "../../../common/can_protocol.h"
 
 EcrMainPage::EcrMainPage(EngineDataModel *model, QWidget *parent)
     : QWidget(parent)
     , m_model(model)
     , m_controller(nullptr)
+    , m_localSwitch(LOCAL_SWITCH_REMOTE)
+    , m_ecrSwitch(ECR_SWITCH_ECR)
+    , m_transferCountdown(5)
+    , m_pendingTransferFrom(CONTROL_BRIDGE)
+    , m_pendingTransferTo(CONTROL_BRIDGE)
 {
     setupUi();
     connectDataModel();
@@ -17,6 +23,7 @@ EcrMainPage::EcrMainPage(EngineDataModel *model, QWidget *parent)
     updateControlButtons();
     updateAuxButtons();
     updateGearButtons();
+    updateSwitchButtons();
 }
 
 void EcrMainPage::setupUi()
@@ -200,7 +207,7 @@ void EcrMainPage::setupUi()
 
     QList<QPushButton*> ctrlBtns = {m_btnBridge, m_btnEcr, m_btnLocal};
     for (auto *btn : ctrlBtns) {
-        btn->setMinimumHeight(40);
+        btn->setMinimumHeight(36);
         btn->setCursor(Qt::PointingHandCursor);
         btn->setAutoDefault(false);
         btn->setStyleSheet(
@@ -216,6 +223,24 @@ void EcrMainPage::setupUi()
     ctrlLayout->addWidget(m_btnBridge);
     ctrlLayout->addWidget(m_btnEcr);
     ctrlLayout->addWidget(m_btnLocal);
+
+    // --- 请求控制权按钮 ---
+    QHBoxLayout *reqBtnLayout = new QHBoxLayout();
+    reqBtnLayout->setSpacing(6);
+
+    m_btnRequestControl = new QPushButton(tr("请求控制权"));
+    m_btnRequestControl->setMinimumHeight(38);
+    m_btnRequestControl->setCursor(Qt::PointingHandCursor);
+    m_btnRequestControl->setAutoDefault(false);
+    m_btnRequestControl->setStyleSheet(
+        "QPushButton { background-color: #FF9800; color: white;"
+        "border: 2px solid #E65100; font-weight: bold; font-size: 12px; border-radius: 4px; }"
+        "QPushButton:hover { background-color: #FFA726; }"
+        "QPushButton:pressed { background-color: #F57C00; }");
+    connect(m_btnRequestControl, &QPushButton::clicked, this, &EcrMainPage::onRequestControlClicked);
+
+    reqBtnLayout->addWidget(m_btnRequestControl);
+    ctrlLayout->addLayout(reqBtnLayout);
 
     rightLayout->addWidget(ctrlGroup);
 
@@ -253,6 +278,124 @@ void EcrMainPage::setupUi()
     auxLayout->addWidget(m_btnAuxFwe);
 
     rightLayout->addWidget(auxGroup);
+
+    // --- 转换开关 ---
+    QGroupBox *switchGroup = new QGroupBox(tr("转换开关"));
+    switchGroup->setStyleSheet(
+        "QGroupBox { color: white; font-weight: bold; border: 2px solid #666;"
+        "border-radius: 5px; margin-top: 10px; padding-top: 15px; }"
+        "QGroupBox::title { subcontrol-origin: margin; left: 10px; }");
+
+    QVBoxLayout *switchLayout = new QVBoxLayout(switchGroup);
+    switchLayout->setSpacing(6);
+
+    // 机旁转换开关
+    QHBoxLayout *localSwitchLayout = new QHBoxLayout();
+    m_lblLocalSwitchTitle = new QLabel(tr("机旁开关:"));
+    m_lblLocalSwitchTitle->setStyleSheet("color: #aaa; font-size: 10px;");
+    m_btnLocalSwitchLocal = new QPushButton(tr("Local"));
+    m_btnLocalSwitchRemote = new QPushButton(tr("Remote"));
+
+    QList<QPushButton*> localBtns = {m_btnLocalSwitchLocal, m_btnLocalSwitchRemote};
+    for (auto *btn : localBtns) {
+        btn->setMinimumSize(50, 28);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setAutoDefault(false);
+        btn->setStyleSheet(
+            "QPushButton { background-color: #222; color: white;"
+            "border: 2px solid #111; font-size: 9px; font-weight: bold; }"
+            "QPushButton:hover { background-color: #333; }");
+    }
+
+    connect(m_btnLocalSwitchLocal, &QPushButton::clicked, this, &EcrMainPage::onLocalSwitchLocalClicked);
+    connect(m_btnLocalSwitchRemote, &QPushButton::clicked, this, &EcrMainPage::onLocalSwitchRemoteClicked);
+
+    localSwitchLayout->addWidget(m_lblLocalSwitchTitle);
+    localSwitchLayout->addWidget(m_btnLocalSwitchLocal);
+    localSwitchLayout->addWidget(m_btnLocalSwitchRemote);
+    switchLayout->addLayout(localSwitchLayout);
+
+    // 集控室转换开关
+    QHBoxLayout *ecrSwitchLayout = new QHBoxLayout();
+    m_lblEcrSwitchTitle = new QLabel(tr("集控开关:"));
+    m_lblEcrSwitchTitle->setStyleSheet("color: #aaa; font-size: 10px;");
+    m_btnEcrSwitchEcr = new QPushButton(tr("ECR"));
+    m_btnEcrSwitchBridge = new QPushButton(tr("BR"));
+
+    QList<QPushButton*> ecrBtns = {m_btnEcrSwitchEcr, m_btnEcrSwitchBridge};
+    for (auto *btn : ecrBtns) {
+        btn->setMinimumSize(50, 28);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setAutoDefault(false);
+        btn->setStyleSheet(
+            "QPushButton { background-color: #222; color: white;"
+            "border: 2px solid #111; font-size: 9px; font-weight: bold; }"
+            "QPushButton:hover { background-color: #333; }");
+    }
+
+    connect(m_btnEcrSwitchEcr, &QPushButton::clicked, this, &EcrMainPage::onEcrSwitchEcrClicked);
+    connect(m_btnEcrSwitchBridge, &QPushButton::clicked, this, &EcrMainPage::onEcrSwitchBridgeClicked);
+
+    ecrSwitchLayout->addWidget(m_lblEcrSwitchTitle);
+    ecrSwitchLayout->addWidget(m_btnEcrSwitchEcr);
+    ecrSwitchLayout->addWidget(m_btnEcrSwitchBridge);
+    switchLayout->addLayout(ecrSwitchLayout);
+
+    rightLayout->addWidget(switchGroup);
+
+    // --- 控制权请求确认区域 ---
+    m_transferRequestWidget = new QWidget();
+    m_transferRequestWidget->setStyleSheet(
+        "background-color: #ff5722; border: 3px solid #bf360c; border-radius: 10px;"
+        "padding: 8px;");
+    QVBoxLayout *transferLayout = new QVBoxLayout(m_transferRequestWidget);
+    transferLayout->setContentsMargins(12, 10, 12, 10);
+    transferLayout->setSpacing(8);
+
+    QLabel *transferTitle = new QLabel(tr("⚠ 控制权切换请求"));
+    transferTitle->setStyleSheet("color: white; font-size: 14px; font-weight: bold;");
+    transferTitle->setAlignment(Qt::AlignCenter);
+    transferLayout->addWidget(transferTitle);
+
+    m_transferRequestLabel = new QLabel();
+    m_transferRequestLabel->setStyleSheet("color: white; font-size: 12px; font-weight: bold;");
+    m_transferRequestLabel->setAlignment(Qt::AlignCenter);
+    m_transferRequestLabel->setWordWrap(true);
+    transferLayout->addWidget(m_transferRequestLabel);
+
+    QHBoxLayout *transferBtnLayout = new QHBoxLayout();
+    transferBtnLayout->setSpacing(10);
+
+    m_btnConfirmTransfer = new QPushButton(tr("确认切换"));
+    m_btnConfirmTransfer->setMinimumSize(80, 36);
+    m_btnConfirmTransfer->setStyleSheet(
+        "QPushButton { background-color: #4CAF50; color: white; border: none; "
+        "border-radius: 6px; padding: 8px 16px; font-weight: bold; font-size: 12px; }"
+        "QPushButton:hover { background-color: #66BB6A; }"
+        "QPushButton:pressed { background-color: #388E3C; }");
+
+    m_btnRejectTransfer = new QPushButton(tr("拒绝"));
+    m_btnRejectTransfer->setMinimumSize(80, 36);
+    m_btnRejectTransfer->setStyleSheet(
+        "QPushButton { background-color: #f44336; color: white; border: none; "
+        "border-radius: 6px; padding: 8px 16px; font-weight: bold; font-size: 12px; }"
+        "QPushButton:hover { background-color: #ef5350; }"
+        "QPushButton:pressed { background-color: #D32F2F; }");
+
+    transferBtnLayout->addWidget(m_btnConfirmTransfer);
+    transferBtnLayout->addWidget(m_btnRejectTransfer);
+    transferLayout->addLayout(transferBtnLayout);
+
+    m_transferRequestWidget->setVisible(false);
+    rightLayout->addWidget(m_transferRequestWidget);
+
+    // 倒计时定时器和闪灯定时器
+    m_transferCountdownTimer = new QTimer(this);
+    m_transferFlashTimer = new QTimer(this);
+    connect(m_btnConfirmTransfer, &QPushButton::clicked, this, &EcrMainPage::onConfirmTransferClicked);
+    connect(m_btnRejectTransfer, &QPushButton::clicked, this, &EcrMainPage::onRejectTransferClicked);
+    connect(m_transferCountdownTimer, &QTimer::timeout, this, &EcrMainPage::onTransferCountdownTick);
+    connect(m_transferFlashTimer, &QTimer::timeout, this, &EcrMainPage::onTransferFlashTick);
 
     // --- 紧急停车按钮 ---
     m_btnEmergencyStop = new QPushButton(tr("紧急停车\nEMERGENCY STOP"));
@@ -354,6 +497,12 @@ void EcrMainPage::onEcrBtnClicked()
 {
     if (m_model->currentControl() == CONTROL_ECR) return;
     emit controlChangeRequested(CONTROL_ECR);
+}
+
+void EcrMainPage::onRequestControlClicked()
+{
+    qDebug() << "[EcrMainPage] Request control from Bridge button clicked";
+    emit requestControlFromBridge();
 }
 
 void EcrMainPage::onLocalBtnClicked()
@@ -544,10 +693,202 @@ void EcrMainPage::updateStatusIndicators()
         .arg(flags.emergencyStop ? "white" : "#555"));
 }
 
+// ============================================================
+// 转换开关操作
+// ============================================================
+void EcrMainPage::onLocalSwitchLocalClicked()
+{
+    if (m_localSwitch == LOCAL_SWITCH_LOCAL) return;
+    m_localSwitch = LOCAL_SWITCH_LOCAL;
+    updateSwitchButtons();
+    emit setLocalSwitchPosition(LOCAL_SWITCH_LOCAL);
+}
+
+void EcrMainPage::onLocalSwitchRemoteClicked()
+{
+    if (m_localSwitch == LOCAL_SWITCH_REMOTE) return;
+    m_localSwitch = LOCAL_SWITCH_REMOTE;
+    updateSwitchButtons();
+    emit setLocalSwitchPosition(LOCAL_SWITCH_REMOTE);
+}
+
+void EcrMainPage::onEcrSwitchEcrClicked()
+{
+    if (m_ecrSwitch == ECR_SWITCH_ECR) return;
+    m_ecrSwitch = ECR_SWITCH_ECR;
+    updateSwitchButtons();
+    emit setEcrSwitchPosition(ECR_SWITCH_ECR);
+}
+
+void EcrMainPage::onEcrSwitchBridgeClicked()
+{
+    if (m_ecrSwitch == ECR_SWITCH_BRIDGE) return;
+    m_ecrSwitch = ECR_SWITCH_BRIDGE;
+    updateSwitchButtons();
+    emit setEcrSwitchPosition(ECR_SWITCH_BRIDGE);
+}
+
+void EcrMainPage::updateSwitchButtons()
+{
+    auto highlightSwitchBtn = [](QPushButton *btn, bool active) {
+        if (active) {
+            btn->setStyleSheet(
+                "QPushButton { background-color: #4CAF50; color: white;"
+                "border: 3px solid #2E7D32; font-size: 9px; font-weight: bold; }"
+                "QPushButton:hover { background-color: #66BB6A; }");
+        } else {
+            btn->setStyleSheet(
+                "QPushButton { background-color: #222; color: white;"
+                "border: 2px solid #111; font-size: 9px; font-weight: bold; }"
+                "QPushButton:hover { background-color: #333; }");
+        }
+    };
+
+    highlightSwitchBtn(m_btnLocalSwitchLocal, m_localSwitch == LOCAL_SWITCH_LOCAL);
+    highlightSwitchBtn(m_btnLocalSwitchRemote, m_localSwitch == LOCAL_SWITCH_REMOTE);
+    highlightSwitchBtn(m_btnEcrSwitchEcr, m_ecrSwitch == ECR_SWITCH_ECR);
+    highlightSwitchBtn(m_btnEcrSwitchBridge, m_ecrSwitch == ECR_SWITCH_BRIDGE);
+}
+
+// ============================================================
+// 控制权请求确认
+// ============================================================
+void EcrMainPage::onTransferRequested(int from, int to)
+{
+    m_pendingTransferFrom = static_cast<ControlPosition>(from);
+    m_pendingTransferTo = static_cast<ControlPosition>(to);
+    m_transferCountdown = 5;
+
+    QString fromName;
+    switch (static_cast<ControlPosition>(from)) {
+    case CONTROL_BRIDGE: fromName = tr("驾驶台"); break;
+    case CONTROL_ECR: fromName = tr("集控室"); break;
+    case CONTROL_LOCAL: fromName = tr("机旁"); break;
+    }
+
+    QString toName;
+    switch (static_cast<ControlPosition>(to)) {
+    case CONTROL_BRIDGE: toName = tr("驾驶台"); break;
+    case CONTROL_ECR: toName = tr("集控室"); break;
+    case CONTROL_LOCAL: toName = tr("机旁"); break;
+    }
+
+    m_transferRequestLabel->setText(
+        tr("控制权切换请求\n\n%1 请求控制权\n切换到 %2 ?\n\n倒计时: %3s")
+        .arg(fromName).arg(toName).arg(m_transferCountdown));
+
+    m_transferRequestWidget->setVisible(true);
+    m_transferCountdownTimer->start(1000);
+    m_transferFlashTimer->start(300);
+}
+
+void EcrMainPage::onConfirmTransferClicked()
+{
+    m_transferCountdownTimer->stop();
+    m_transferFlashTimer->stop();
+    resetTransferButtonsStyle();
+    m_transferRequestWidget->setVisible(false);
+    emit confirmControlTransfer(static_cast<int>(m_pendingTransferTo));
+}
+
+void EcrMainPage::onRejectTransferClicked()
+{
+    m_transferCountdownTimer->stop();
+    m_transferFlashTimer->stop();
+    resetTransferButtonsStyle();
+    m_transferRequestWidget->setVisible(false);
+    emit rejectControlTransfer(static_cast<int>(m_pendingTransferTo));
+}
+
+void EcrMainPage::onTransferCountdownTick()
+{
+    m_transferCountdown--;
+    if (m_transferCountdown <= 0) {
+        hideTransferRequest();
+    } else {
+        QString fromName;
+        switch (m_pendingTransferFrom) {
+        case CONTROL_BRIDGE: fromName = tr("驾驶台"); break;
+        case CONTROL_ECR: fromName = tr("集控室"); break;
+        case CONTROL_LOCAL: fromName = tr("机旁"); break;
+        }
+
+        QString toName;
+        switch (m_pendingTransferTo) {
+        case CONTROL_BRIDGE: toName = tr("驾驶台"); break;
+        case CONTROL_ECR: toName = tr("集控室"); break;
+        case CONTROL_LOCAL: toName = tr("机旁"); break;
+        }
+
+        m_transferRequestLabel->setText(
+            tr("控制权切换请求\n\n%1 请求控制权\n切换到 %2 ?\n\n倒计时: %3s")
+            .arg(fromName).arg(toName).arg(m_transferCountdown));
+    }
+}
+
+void EcrMainPage::hideTransferRequest()
+{
+    m_transferCountdownTimer->stop();
+    m_transferFlashTimer->stop();
+    resetTransferButtonsStyle();
+    m_transferRequestWidget->setVisible(false);
+}
+
+void EcrMainPage::onTransferFlashTick()
+{
+    static bool toggle = false;
+    toggle = !toggle;
+
+    if (toggle) {
+        m_btnConfirmTransfer->setStyleSheet(
+            "QPushButton { background-color: #FFEB3B; color: black; border: none; "
+            "border-radius: 6px; padding: 8px 16px; font-weight: bold; font-size: 12px; "
+            "box-shadow: 0 0 15px #FFEB3B; }");
+        m_btnRejectTransfer->setStyleSheet(
+            "QPushButton { background-color: #FF9800; color: white; border: none; "
+            "border-radius: 6px; padding: 8px 16px; font-weight: bold; font-size: 12px; "
+            "box-shadow: 0 0 15px #FF9800; }");
+        m_transferRequestWidget->setStyleSheet(
+            "background-color: #ff5722; border: 3px solid #bf360c; border-radius: 10px;"
+            "padding: 8px; box-shadow: 0 0 20px #ff5722;");
+    } else {
+        resetTransferButtonsStyle();
+        m_transferRequestWidget->setStyleSheet(
+            "background-color: #ff5722; border: 3px solid #bf360c; border-radius: 10px;"
+            "padding: 8px;");
+    }
+}
+
+void EcrMainPage::resetTransferButtonsStyle()
+{
+    m_btnConfirmTransfer->setStyleSheet(
+        "QPushButton { background-color: #4CAF50; color: white; border: none; "
+        "border-radius: 6px; padding: 8px 16px; font-weight: bold; font-size: 12px; }"
+        "QPushButton:hover { background-color: #66BB6A; }"
+        "QPushButton:pressed { background-color: #388E3C; }");
+
+    m_btnRejectTransfer->setStyleSheet(
+        "QPushButton { background-color: #f44336; color: white; border: none; "
+        "border-radius: 6px; padding: 8px 16px; font-weight: bold; font-size: 12px; }"
+        "QPushButton:hover { background-color: #ef5350; }"
+        "QPushButton:pressed { background-color: #D32F2F; }");
+}
+
+// ============================================================
+// 外部槽函数
+// ============================================================
+void EcrMainPage::onSwitchStatesChanged(LocalSwitchPosition local, EcrSwitchPosition ecr)
+{
+    m_localSwitch = local;
+    m_ecrSwitch = ecr;
+    updateSwitchButtons();
+}
+
+// ============================================================
+// UI 更新
+// ============================================================
 void EcrMainPage::retranslateUi()
 {
-    // 重新设置所有文本（语言切换时调用）
-    // 按钮式车钟
     QStringList aheadGears = {
         tr("海上全速\n+120 rpm"), tr("全速\n+96 rpm"),
         tr("半速\n+72 rpm"), tr("慢速\n+48 rpm"),
@@ -567,13 +908,11 @@ void EcrMainPage::retranslateUi()
         if (idx < m_gearButtons.size()) m_gearButtons[idx]->setText(asternGears[i]);
     }
 
-    // 参数标签
     m_lblCurrentRpm->setText(tr("实际转速: %1 rpm").arg(m_model->currentRpm()));
     m_lblSetpointRpm->setText(tr("设定转速: %1 rpm").arg(m_model->setpointRpm()));
     m_lblFuelIndex->setText(tr("燃油指数: %1 %").arg(m_model->fuelIndex()));
     m_lblAirPressure->setText(tr("起动空气: %1 bar").arg(m_model->startAirPressure()));
 
-    // 状态标签
     m_lblEngReady->setText(tr("主机就绪"));
     m_lblSysReady->setText(tr("系统就绪"));
     m_lblAtSea->setText(tr("航行中"));
@@ -581,16 +920,25 @@ void EcrMainPage::retranslateUi()
     m_lblWrongWay->setText(tr("错向"));
     m_lblEmergencyStop->setText(tr("紧急停车"));
 
-    // 控制权按钮
     m_btnBridge->setText(tr("驾驶台 Bridge"));
     m_btnEcr->setText(tr("集控室 ECR"));
     m_btnLocal->setText(tr("机旁 Local"));
 
-    // 辅车钟
     m_btnAuxAtSea->setText(tr("定速航行"));
     m_btnAuxStandBy->setText(tr("备车"));
     m_btnAuxFwe->setText(tr("完车"));
 
-    // 紧急停车
     m_btnEmergencyStop->setText(tr("紧急停车\nEMERGENCY STOP"));
+
+    // 转换开关
+    m_lblLocalSwitchTitle->setText(tr("机旁开关:"));
+    m_btnLocalSwitchLocal->setText(tr("Local"));
+    m_btnLocalSwitchRemote->setText(tr("Remote"));
+    m_lblEcrSwitchTitle->setText(tr("集控开关:"));
+    m_btnEcrSwitchEcr->setText(tr("ECR"));
+    m_btnEcrSwitchBridge->setText(tr("BR"));
+
+    // 控制权确认按钮
+    m_btnConfirmTransfer->setText(tr("确认"));
+    m_btnRejectTransfer->setText(tr("拒绝"));
 }

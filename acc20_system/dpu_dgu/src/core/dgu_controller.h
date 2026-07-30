@@ -5,6 +5,7 @@
 #include "pid_controller.h"
 #include "fuel_actuator.h"
 #include "dgu_config.h"
+#include "control_authority.h"
 
 // ============================================================
 // ACC20 数字调速器DPU控制器
@@ -35,6 +36,7 @@ public:
 
     /// 初始化 DGU 节点
     bool initialize() override;
+    bool initialize(const QString &configPath);
 
     /// 处理接收到的 CAN 帧
     void processCanFrame(const CanFrame &frame) override;
@@ -126,6 +128,7 @@ private:
     PidController *m_pid;       ///< PID 控制器
     FuelActuator *m_actuator; ///< 燃油执行器
     DguConfig     *m_config;   ///< 配置管理
+    ControlAuthorityManager *m_authority; ///< 控制权与命令来源校验
 
     // ---- 转速数据 ----
     int m_rpmSetpoint;         ///< 转速设定值 (rpm)

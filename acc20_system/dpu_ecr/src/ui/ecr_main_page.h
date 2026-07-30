@@ -5,7 +5,9 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QGridLayout>
+#include <QTimer>
 #include "enums.h"
+#include "../../../common/can_protocol.h"
 
 class EngineDataModel;
 class EcrController;
@@ -37,8 +39,30 @@ signals:
     /// 返回主页
     void returnHomeRequested();
 
+    /// 确认控制权切换
+    void confirmControlTransfer(int toPosition);
+
+    /// 拒绝控制权切换
+    void rejectControlTransfer(int toPosition);
+
+    /// 设置机旁转换开关位置
+    void setLocalSwitchPosition(LocalSwitchPosition pos);
+
+    /// 设置集控室转换开关位置
+    void setEcrSwitchPosition(EcrSwitchPosition pos);
+
+    /// 请求控制权（从驾驶台切换到集控室）
+    void requestControlFromBridge();
+
 public slots:
     void retranslateUi();
+
+    /// 收到控制权请求
+    void onTransferRequested(int from, int to);
+
+    /// 更新转换开关状态显示
+    void onSwitchStatesChanged(LocalSwitchPosition local, EcrSwitchPosition ecr);
+    void hideTransferRequest();
 
 private slots:
     void onRpmChanged(int current, int setpoint);
@@ -59,6 +83,18 @@ private slots:
     void onAuxStandByClicked();
     void onAuxFweClicked();
 
+    void onConfirmTransferClicked();
+    void onRejectTransferClicked();
+    void onTransferCountdownTick();
+    void onRequestControlClicked();
+    void onTransferFlashTick();
+    void resetTransferButtonsStyle();
+
+    void onLocalSwitchLocalClicked();
+    void onLocalSwitchRemoteClicked();
+    void onEcrSwitchEcrClicked();
+    void onEcrSwitchBridgeClicked();
+
 private:
     void setupUi();
     void connectDataModel();
@@ -66,6 +102,7 @@ private:
     void updateAuxButtons();
     void updateGearButtons();
     void updateStatusIndicators();
+    void updateSwitchButtons();
 
     EngineDataModel *m_model;
     EcrController *m_controller;
@@ -85,6 +122,7 @@ private:
     QPushButton *m_btnBridge;
     QPushButton *m_btnEcr;
     QPushButton *m_btnLocal;
+    QPushButton *m_btnRequestControl;
 
     // ===================== 辅车钟按钮 =====================
     QPushButton *m_btnAuxAtSea;
@@ -101,6 +139,27 @@ private:
 
     // ===================== 紧急停车按钮 =====================
     QPushButton *m_btnEmergencyStop;
+
+    // ===================== 转换开关 =====================
+    QLabel *m_lblLocalSwitchTitle;
+    QPushButton *m_btnLocalSwitchLocal;
+    QPushButton *m_btnLocalSwitchRemote;
+    QLabel *m_lblEcrSwitchTitle;
+    QPushButton *m_btnEcrSwitchEcr;
+    QPushButton *m_btnEcrSwitchBridge;
+    LocalSwitchPosition m_localSwitch;
+    EcrSwitchPosition m_ecrSwitch;
+
+    // ===================== 控制权请求确认 =====================
+    QWidget *m_transferRequestWidget;
+    QLabel *m_transferRequestLabel;
+    QPushButton *m_btnConfirmTransfer;
+    QPushButton *m_btnRejectTransfer;
+    QTimer *m_transferCountdownTimer;
+    QTimer *m_transferFlashTimer;
+    int m_transferCountdown;
+    ControlPosition m_pendingTransferFrom;
+    ControlPosition m_pendingTransferTo;
 };
 
 #endif // ECR_MAIN_PAGE_H

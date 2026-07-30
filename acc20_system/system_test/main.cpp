@@ -7,8 +7,16 @@
  */
 #include <QCoreApplication>
 #include <QDebug>
+#include <QTest>
 
 #include "src/test_runner.h"
+#include "tests/test_can_protocol.h"
+#include "tests/test_bridge_dpu.h"
+#include "tests/test_ecr_dpu.h"
+#include "tests/test_mei_dpu.h"
+#include "tests/test_dgu_dpu.h"
+#include "tests/test_esu_dpu.h"
+#include "tests/test_control_transfer.h"
 
 int main(int argc, char *argv[])
 {
@@ -29,6 +37,22 @@ int main(int argc, char *argv[])
 
     // 执行所有测试
     int failed = runner.runAll();
+
+    // 执行编译进工程的 QtTest 类，避免测试源文件存在但未被运行。
+    TestCanProtocol protocolTests;
+    TestBridgeDpu bridgeTests;
+    TestEcrDpu ecrTests;
+    TestMeiDpu meiTests;
+    TestDguDpu dguTests;
+    TestEsuDpu esuTests;
+    TestControlTransfer transferTests;
+    failed += QTest::qExec(&protocolTests, argc, argv);
+    failed += QTest::qExec(&bridgeTests, argc, argv);
+    failed += QTest::qExec(&ecrTests, argc, argv);
+    failed += QTest::qExec(&meiTests, argc, argv);
+    failed += QTest::qExec(&dguTests, argc, argv);
+    failed += QTest::qExec(&esuTests, argc, argv);
+    failed += QTest::qExec(&transferTests, argc, argv);
 
     qDebug() << "========================================";
     if (failed == 0) {

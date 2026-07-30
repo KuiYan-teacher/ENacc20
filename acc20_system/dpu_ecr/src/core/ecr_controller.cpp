@@ -12,18 +12,21 @@
 #include <cstring>
 
 EcrController::EcrController(QObject *parent)
-    : QObject(parent)
+    : DpuBase(NODE_MPP, QStringLiteral("ECR/MPP"), parent)
     , m_dataModel(new EngineDataModel(this))
     , m_ctrlPos(new ControlPositionManager(this))
     , m_config(nullptr)
-    , m_dataRefreshTimer(new QTimer(this))
-    , m_heartbeatTimer(new QTimer(this))
     , m_currentTelegraphGear(TG_STOP)
 {
 }
 
 EcrController::~EcrController()
 {
+}
+
+bool EcrController::initialize()
+{
+    return initialize("ecr_config.ini");
 }
 
 bool EcrController::initialize(const QString &configPath)
@@ -55,13 +58,14 @@ bool EcrController::initialize(const QString &configPath)
     // 4. 启动数据刷新定时器
     m_dataRefreshTimer->start(50);
 
-    // 5. 启动心跳定时器（每秒发送一次心跳）
-    m_heartbeatTimer->start(1000);
+    // 5. 启动统一节点心跳（设计要求 100 ms）
+    startHeartbeat(100);
+    setNodeState(DPU_ACTIVE);
 
     emit initialized(true);
     qDebug() << "[EcrController] Initialized successfully."
              << "Node: ECR (ID:" << m_config->nodeId() << ")"
-             << "PBT: NODE_PBT(0x08), MPP: NODE_MPP(0x09)";
+             << "MPP: NODE_MPP(0x09)";
     return true;
 }
 
@@ -76,14 +80,12 @@ void EcrController::connectSignals()
                  << ControlPositionManager::positionName(curr);
         
         // 广播控制权状态变化到所有节点
-        QByteArray data;
-        data.resize(8);
-        data.fill(0);
-        CanMsgTransferReq *req = reinterpret_cast<CanMsgTransferReq*>(data.data());
-        req->fromPosition = static_cast<uint8_t>(prev);
-        req->toPosition = static_cast<uint8_t>(curr);
-        req->requestType = 1; // 确认
-        sendCanMessage(CAN_FUNC_TRANSFER_REQ, NODE_BROADCAST, data);
+        CanMsgTransferReq request{};
+        request.fromPosition = static_cast<uint8_t>(prev);
+        request.toPosition = static_cast<uint8_t>(curr);
+        request.requestType = TRANSFER_COMMIT;
+        sendCanMessage(CAN_FUNC_TRANSFER_REQ, NODE_BROADCAST,
+                       encodeCanPayload(request));
     });
 
     // ===================== 数据刷新 =====================
@@ -93,33 +95,18 @@ void EcrController::connectSignals()
         // 开发阶段由模拟数据驱动
     });
 
-    // ===================== 心跳发送 =====================
-    connect(m_heartbeatTimer, &QTimer::timeout,
-            this, [this]() {
-        // 发送 MPP 节点心跳
-        QByteArray heartbeatData;
-        heartbeatData.resize(8);
-        heartbeatData.fill(0);
-        CanMsgHeartbeat *hb = reinterpret_cast<CanMsgHeartbeat*>(heartbeatData.data());
-        hb->nodeId = NODE_MPP;
-        hb->canAStatus = 0;
-        hb->canBStatus = 0;
-        hb->uptime = 0;
-        sendCanMessage(CAN_FUNC_HEARTBEAT, NODE_BROADCAST, heartbeatData);
-    });
 }
 
 void EcrController::connectDemoSignals()
 {
-    // 控制权请求时自动确认（演示模式）
+    // 控制权请求时转发信号给UI，等待用户确认
     connect(m_ctrlPos, &ControlPositionManager::transferRequested,
             this, [this](ControlPosition from, ControlPosition to) {
-        qDebug() << "[DEMO] Auto-confirming transfer from"
+        qDebug() << "[ECR] Transfer requested from"
                  << ControlPositionManager::positionName(from)
-                 << "to" << ControlPositionManager::positionName(to);
-        QTimer::singleShot(300, this, [this, from, to]() {
-            m_ctrlPos->confirmTransfer(from, to);
-        });
+                 << "to" << ControlPositionManager::positionName(to)
+                 << "- waiting for user confirmation";
+        emit controlTransferRequested(from, to);
     });
 }
 
@@ -131,17 +118,15 @@ void EcrController::sendTelegraphCommand(TelegraphGear gear)
     m_currentTelegraphGear = gear;
 
     // 构造车钟 CAN 消息（按钮式车钟格式）
-    QByteArray data;
-    data.resize(8);
-    data.fill(0);
-    CanMsgTelegraph *telegraph = reinterpret_cast<CanMsgTelegraph*>(data.data());
-    telegraph->leverPosition = static_cast<int16_t>(gearNominalRpm(gear));
-    telegraph->gear = static_cast<uint8_t>(gear);
-    telegraph->auxState = m_dataModel->systemFlags().atSea ? 2 : 1;
-    telegraph->inCommand = (m_dataModel->currentControl() == CONTROL_ECR) ? 1 : 0;
+    CanMsgTelegraph telegraph{};
+    telegraph.leverPosition = static_cast<int16_t>(gearNominalRpm(gear));
+    telegraph.gear = static_cast<uint8_t>(gear);
+    telegraph.auxState = m_dataModel->systemFlags().atSea ? 2 : 1;
+    telegraph.inCommand = (m_dataModel->currentControl() == CONTROL_ECR) ? 1 : 0;
 
     // PBT 节点发送车钟命令
-    sendCanMessage(CAN_FUNC_TELEGRAPH, NODE_BROADCAST, data);
+    sendCanMessage(CAN_FUNC_TELEGRAPH, NODE_BROADCAST,
+                   encodeCanPayload(telegraph));
 
     // 更新本地数据模型
     m_dataModel->setLeverPosition(gearNominalRpm(gear));
@@ -174,15 +159,12 @@ void EcrController::requestControlFromBridge()
     qDebug() << "[EcrController] Requesting control from Bridge to ECR";
 
     // 发送控制权切换请求 CAN 消息
-    QByteArray data;
-    data.resize(8);
-    data.fill(0);
-    CanMsgTransferReq *req = reinterpret_cast<CanMsgTransferReq*>(data.data());
-    req->fromPosition = static_cast<uint8_t>(m_dataModel->currentControl());
-    req->toPosition = static_cast<uint8_t>(CONTROL_ECR);
-    req->requestType = 0; // 请求
-
-    sendCanMessage(CAN_FUNC_TRANSFER_REQ, NODE_ACP, data);
+    CanMsgTransferReq request{};
+    request.fromPosition = static_cast<uint8_t>(m_dataModel->currentControl());
+    request.toPosition = static_cast<uint8_t>(CONTROL_ECR);
+    request.requestType = TRANSFER_REQUEST;
+    sendCanMessage(CAN_FUNC_TRANSFER_REQ, NODE_ACP,
+                   encodeCanPayload(request));
 
     m_ctrlPos->requestControl(CONTROL_ECR);
     emit controlTransferRequested(m_dataModel->currentControl(), CONTROL_ECR);
@@ -198,15 +180,12 @@ void EcrController::yieldControlToLocal()
     qDebug() << "[EcrController] Yielding control from ECR to Local";
 
     // 发送控制权切换请求 CAN 消息
-    QByteArray data;
-    data.resize(8);
-    data.fill(0);
-    CanMsgTransferReq *req = reinterpret_cast<CanMsgTransferReq*>(data.data());
-    req->fromPosition = static_cast<uint8_t>(CONTROL_ECR);
-    req->toPosition = static_cast<uint8_t>(CONTROL_LOCAL);
-    req->requestType = 0; // 请求
-
-    sendCanMessage(CAN_FUNC_TRANSFER_REQ, NODE_MEI, data);
+    CanMsgTransferReq request{};
+    request.fromPosition = static_cast<uint8_t>(CONTROL_ECR);
+    request.toPosition = static_cast<uint8_t>(CONTROL_LOCAL);
+    request.requestType = TRANSFER_REQUEST;
+    sendCanMessage(CAN_FUNC_TRANSFER_REQ, NODE_LCP,
+                   encodeCanPayload(request));
 
     m_ctrlPos->requestControl(CONTROL_LOCAL);
     emit controlTransferRequested(CONTROL_ECR, CONTROL_LOCAL);
@@ -217,15 +196,12 @@ void EcrController::requestControlChange(ControlPosition target)
     m_ctrlPos->requestControl(target);
 
     // 发送 CAN 控制权切换请求
-    QByteArray data;
-    data.resize(8);
-    data.fill(0);
-    CanMsgTransferReq *req = reinterpret_cast<CanMsgTransferReq*>(data.data());
-    req->fromPosition = static_cast<uint8_t>(m_dataModel->currentControl());
-    req->toPosition = static_cast<uint8_t>(target);
-    req->requestType = 0;
-
-    sendCanMessage(CAN_FUNC_TRANSFER_REQ, NODE_BROADCAST, data);
+    CanMsgTransferReq request{};
+    request.fromPosition = static_cast<uint8_t>(m_dataModel->currentControl());
+    request.toPosition = static_cast<uint8_t>(target);
+    request.requestType = TRANSFER_REQUEST;
+    sendCanMessage(CAN_FUNC_TRANSFER_REQ, NODE_BROADCAST,
+                   encodeCanPayload(request));
 }
 
 // ============================================================
@@ -242,6 +218,7 @@ void EcrController::setLocalSwitchPosition(LocalSwitchPosition pos)
     data.fill(0);
     data[0] = static_cast<uint8_t>(pos);
     data[1] = static_cast<uint8_t>(m_ctrlPos->ecrSwitchPosition());
+    data[2] = static_cast<uint8_t>(m_dataModel->currentControl());
     sendCanMessage(CAN_FUNC_STATUS_DATA, NODE_BROADCAST, data);
 }
 
@@ -256,6 +233,7 @@ void EcrController::setEcrSwitchPosition(EcrSwitchPosition pos)
     data.fill(0);
     data[0] = static_cast<uint8_t>(m_ctrlPos->localSwitchPosition());
     data[1] = static_cast<uint8_t>(pos);
+    data[2] = static_cast<uint8_t>(m_dataModel->currentControl());
     sendCanMessage(CAN_FUNC_STATUS_DATA, NODE_BROADCAST, data);
 }
 
@@ -367,7 +345,7 @@ void EcrController::processCanMessage(quint32 id, const QByteArray &data)
     CanFunctionType func = static_cast<CanFunctionType>((id >> 21) & 0xFF);
 
     // 只处理目标为 MPP/PBT 或广播的消息
-    if (dstNode != NODE_MPP && dstNode != NODE_PBT && dstNode != NODE_BROADCAST) {
+    if (dstNode != NODE_MPP && dstNode != NODE_BROADCAST) {
         return;
     }
 
@@ -380,12 +358,13 @@ void EcrController::processCanMessage(quint32 id, const QByteArray &data)
     case CAN_FUNC_RPM_DATA: {
         // 转速数据来自 RPMU1/RPMU2
         if (data.size() >= 8) {
-            const CanMsgRpm *msg = reinterpret_cast<const CanMsgRpm*>(data.constData());
-            if (msg->status == 1) {
-                m_dataModel->setCurrentRpm(msg->currentRpm);
-                m_dataModel->setSetpointRpm(msg->setpointRpm);
-                qDebug() << "[ECR CAN] RPM: current=" << msg->currentRpm
-                         << " setpoint=" << msg->setpointRpm;
+            CanMsgRpm msg{};
+            std::memcpy(&msg, data.constData(), sizeof(msg));
+            if (msg.status == 1) {
+                m_dataModel->setCurrentRpm(msg.currentRpm);
+                m_dataModel->setSetpointRpm(msg.setpointRpm);
+                qDebug() << "[ECR CAN] RPM: current=" << msg.currentRpm
+                         << " setpoint=" << msg.setpointRpm;
             }
         }
         break;
@@ -394,9 +373,10 @@ void EcrController::processCanMessage(quint32 id, const QByteArray &data)
     case CAN_FUNC_PRESSURE_DATA: {
         // 压力数据来自 MEI
         if (data.size() >= 8) {
-            const CanMsgPressure *msg = reinterpret_cast<const CanMsgPressure*>(data.constData());
-            m_dataModel->setStartAirPressure(msg->startAirPressure);
-            qDebug() << "[ECR CAN] Pressure: startAir=" << msg->startAirPressure << " bar";
+            CanMsgPressure msg{};
+            std::memcpy(&msg, data.constData(), sizeof(msg));
+            m_dataModel->setStartAirPressure(msg.startAirPressure);
+            qDebug() << "[ECR CAN] Pressure: startAir=" << msg.startAirPressure << " bar";
         }
         break;
     }
@@ -404,9 +384,10 @@ void EcrController::processCanMessage(quint32 id, const QByteArray &data)
     case CAN_FUNC_FUEL_DATA: {
         // 燃油数据来自 DGU
         if (data.size() >= 8) {
-            const CanMsgFuel *msg = reinterpret_cast<const CanMsgFuel*>(data.constData());
-            m_dataModel->setFuelIndex(msg->fuelIndex);
-            qDebug() << "[ECR CAN] Fuel: index=" << msg->fuelIndex << "%";
+            CanMsgFuel msg{};
+            std::memcpy(&msg, data.constData(), sizeof(msg));
+            m_dataModel->setFuelIndex(msg.fuelIndex);
+            qDebug() << "[ECR CAN] Fuel: index=" << msg.fuelIndex << "%";
         }
         break;
     }
@@ -414,17 +395,18 @@ void EcrController::processCanMessage(quint32 id, const QByteArray &data)
     case CAN_FUNC_ALARM_DATA: {
         // 报警数据来自 ESU/MEI
         if (data.size() >= 8) {
-            const CanMsgAlarm *msg = reinterpret_cast<const CanMsgAlarm*>(data.constData());
-            AlarmType type = static_cast<AlarmType>(msg->alarmType);
-            bool active = (msg->alarmState == 1);
-            m_dataModel->updateAlarm(msg->alarmId, active);
-            if (active && msg->alarmState == 1) {
-                m_dataModel->addAlarm(msg->alarmId,
-                                      QString("Alarm #%1").arg(msg->alarmId),
+            CanMsgAlarm msg{};
+            std::memcpy(&msg, data.constData(), sizeof(msg));
+            AlarmType type = static_cast<AlarmType>(msg.alarmType);
+            bool active = (msg.alarmState == 1);
+            m_dataModel->updateAlarm(msg.alarmId, active);
+            if (active && msg.alarmState == 1) {
+                m_dataModel->addAlarm(msg.alarmId,
+                                      QString("Alarm #%1").arg(msg.alarmId),
                                       type);
             }
-            qDebug() << "[ECR CAN] Alarm: id=" << msg->alarmId
-                     << " type=" << msg->alarmType << " state=" << msg->alarmState;
+            qDebug() << "[ECR CAN] Alarm: id=" << msg.alarmId
+                     << " type=" << msg.alarmType << " state=" << msg.alarmState;
         }
         break;
     }
@@ -432,9 +414,10 @@ void EcrController::processCanMessage(quint32 id, const QByteArray &data)
     case CAN_FUNC_STATUS_DATA: {
         // DPU 状态数据
         if (data.size() >= 8) {
-            const CanMsgStatus *msg = reinterpret_cast<const CanMsgStatus*>(data.constData());
+            CanMsgStatus msg{};
+            std::memcpy(&msg, data.constData(), sizeof(msg));
             qDebug() << "[ECR CAN] Node status:" << dpuNodeName(srcNode)
-                     << " state=" << static_cast<int>(msg->nodeState);
+                     << " state=" << static_cast<int>(msg.nodeState);
         }
         break;
     }
@@ -442,10 +425,11 @@ void EcrController::processCanMessage(quint32 id, const QByteArray &data)
     case CAN_FUNC_HEARTBEAT: {
         // 心跳数据
         if (data.size() >= 8) {
-            const CanMsgHeartbeat *msg = reinterpret_cast<const CanMsgHeartbeat*>(data.constData());
+            CanMsgHeartbeat msg{};
+            std::memcpy(&msg, data.constData(), sizeof(msg));
             qDebug() << "[ECR CAN] Heartbeat:" << dpuNodeName(srcNode)
-                     << " CAN A=" << static_cast<int>(msg->canAStatus)
-                     << " CAN B=" << static_cast<int>(msg->canBStatus);
+                     << " CAN A=" << static_cast<int>(msg.canAStatus)
+                     << " CAN B=" << static_cast<int>(msg.canBStatus);
         }
         break;
     }
@@ -453,11 +437,12 @@ void EcrController::processCanMessage(quint32 id, const QByteArray &data)
     case CAN_FUNC_TRANSFER_REQ: {
         // 控制权切换请求
         if (data.size() >= 8) {
-            const CanMsgTransferReq *msg = reinterpret_cast<const CanMsgTransferReq*>(data.constData());
-            ControlPosition from = static_cast<ControlPosition>(msg->fromPosition);
-            ControlPosition to = static_cast<ControlPosition>(msg->toPosition);
+            CanMsgTransferReq msg{};
+            std::memcpy(&msg, data.constData(), sizeof(msg));
+            ControlPosition from = static_cast<ControlPosition>(msg.fromPosition);
+            ControlPosition to = static_cast<ControlPosition>(msg.toPosition);
 
-            if (msg->requestType == 0) {
+            if (msg.requestType == 0) {
                 // 请求
                 qDebug() << "[ECR CAN] Transfer request:"
                          << ControlPositionManager::positionName(from)
@@ -472,29 +457,27 @@ void EcrController::processCanMessage(quint32 id, const QByteArray &data)
                     m_dataModel->setCurrentControl(to);
 
                     // 广播确认
-                    QByteArray respData;
-                    respData.resize(8);
-                    respData.fill(0);
-                    CanMsgTransferReq *resp = reinterpret_cast<CanMsgTransferReq*>(respData.data());
-                    resp->fromPosition = static_cast<uint8_t>(prevPos);
-                    resp->toPosition = static_cast<uint8_t>(to);
-                    resp->requestType = 1; // 确认
-                    sendCanMessage(CAN_FUNC_TRANSFER_REQ, NODE_BROADCAST, respData);
+                    CanMsgTransferReq response{};
+                    response.fromPosition = static_cast<uint8_t>(prevPos);
+                    response.toPosition = static_cast<uint8_t>(to);
+                    response.requestType = TRANSFER_ACCEPT;
+                    sendCanMessage(CAN_FUNC_TRANSFER_REQ, NODE_BROADCAST,
+                                   encodeCanPayload(response));
                 } else {
-                    // 低优先级或同级请求，需要确认
-                    // 自动确认控制权请求（演示模式）
-                    m_ctrlPos->confirmTransfer(from, to);
-
-                    // 发送确认响应
-                    sendTransferResponse(to, 1); // 1 = 确认
+                    // 低优先级或同级请求，需要用户确认
+                    qDebug() << "[ECR CAN] Lower/equal priority request - needs user confirmation";
+                    // 转发信号给UI，等待用户确认
+                    emit controlTransferRequested(from, to);
                 }
-            } else if (msg->requestType == 1) {
+            } else if (msg.requestType == TRANSFER_ACCEPT ||
+                       msg.requestType == TRANSFER_COMMIT ||
+                       msg.requestType == TRANSFER_FORCE) {
                 // 确认
                 qDebug() << "[ECR CAN] Transfer confirmed:" << ControlPositionManager::positionName(from)
                          << "->" << ControlPositionManager::positionName(to);
-                m_ctrlPos->confirmTransfer(from, to);
+                m_ctrlPos->forceSwitch(to);
                 m_dataModel->setCurrentControl(to);
-            } else if (msg->requestType == 2) {
+            } else if (msg.requestType == 2) {
                 // 拒绝
                 qDebug() << "[ECR CAN] Transfer rejected";
                 m_ctrlPos->rejectTransfer(from, to);
@@ -510,44 +493,45 @@ void EcrController::processCanMessage(quint32 id, const QByteArray &data)
 
 void EcrController::handleCanFrame(const CanFrame &frame)
 {
+    processCanFrame(frame);
+}
+
+void EcrController::processCanFrame(const CanFrame &frame)
+{
+    if (frame.dlc > 8) {
+        qWarning() << "[ECR CAN] Invalid DLC:" << frame.dlc;
+        return;
+    }
     QByteArray payload(reinterpret_cast<const char*>(frame.data), frame.dlc);
     processCanMessage(frame.id, payload);
 }
 
 void EcrController::sendCanMessage(CanFunctionType func, DpuNodeId dst, const QByteArray &data)
 {
-    CanFrame frame;
-    frame.id = CanFrame::makeCanId(func, NODE_MPP, dst);
-    frame.dlc = static_cast<uint8_t>(qMin(data.size(), 8));
-    memset(frame.data, 0, 8);
-    memcpy(frame.data, data.constData(), frame.dlc);
-    
     qDebug() << "[ECR CAN] TX: func=0x" << QString::number(func, 16)
              << " src=MPP dst=" << dpuNodeName(dst)
-             << " len=" << frame.dlc;
-    
-    emit sendCanFrame(frame);
+             << " len=" << qMin(data.size(), 8);
+
+    DpuBase::sendCanFrame(func, dst, data);
 }
 
 void EcrController::sendTransferResponse(ControlPosition to, int responseType)
 {
-    QByteArray data;
-    data.resize(8);
-    data.fill(0);
-    CanMsgTransferReq *req = reinterpret_cast<CanMsgTransferReq*>(data.data());
-    req->fromPosition = static_cast<uint8_t>(CONTROL_ECR);
-    req->toPosition = static_cast<uint8_t>(to);
-    req->requestType = static_cast<uint8_t>(responseType);
+    CanMsgTransferReq request{};
+    request.fromPosition = static_cast<uint8_t>(CONTROL_ECR);
+    request.toPosition = static_cast<uint8_t>(to);
+    request.requestType = static_cast<uint8_t>(responseType);
     
     // 确定目标节点
     DpuNodeId dstNode = NODE_BROADCAST;
     if (to == CONTROL_BRIDGE) {
         dstNode = NODE_ACP; // 驾驶台节点
     } else if (to == CONTROL_LOCAL) {
-        dstNode = NODE_MEI; // 机旁节点
+        dstNode = NODE_LCP; // 机旁操作节点
     }
     
-    sendCanMessage(CAN_FUNC_TRANSFER_REQ, dstNode, data);
+    sendCanMessage(CAN_FUNC_TRANSFER_REQ, dstNode,
+                   encodeCanPayload(request));
     
     qDebug() << "[ECR CAN] Transfer response: to=" << ControlPositionManager::positionName(to)
              << " type=" << (responseType == 1 ? "confirm" : "reject");

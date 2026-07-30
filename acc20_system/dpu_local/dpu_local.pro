@@ -21,12 +21,6 @@ SOURCES += \
     src/ui/local_main_page.cpp \
     src/ui/local_control_page.cpp
 
-SOURCES += \
-    ../common/can_protocol.cpp \
-    ../common/can_interface.cpp \
-    ../common/dpu_base.cpp \
-    ../common/app_config.cpp
-
 # ============================================================
 # 头文件
 # ============================================================
@@ -37,13 +31,6 @@ HEADERS += \
     src/config/local_config.h \
     src/ui/local_main_page.h \
     src/ui/local_control_page.h
-
-HEADERS += \
-    ../common/can_interface.h \
-    ../common/dpu_base.h \
-    ../common/app_config.h \
-    ../common/can_protocol.h \
-    ../common/canbus_stub.h
 
 # ============================================================
 # 包含路径
@@ -57,6 +44,9 @@ INCLUDEPATH += \
     $$PWD/../common \
     $$PWD/../common/src \
     $$PWD/../common/src/core
+
+ACC20_COMMON_DIR = $$clean_path($$PWD/../common)
+include($$ACC20_COMMON_DIR/acc20_common_link.pri)
 
 # ============================================================
 # 平台特定配置

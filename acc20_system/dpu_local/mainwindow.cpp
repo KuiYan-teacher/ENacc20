@@ -131,6 +131,27 @@ void MainWindow::createPages()
 
     // 页面0: 主机状态
     m_mainPage = new LocalMainPage(m_dataModel);
+
+    // 转换开关操作
+    connect(m_mainPage, &LocalMainPage::setLocalSwitchPosition,
+            this, [this](LocalSwitchPosition pos) {
+        m_controller->setLocalSwitchPosition(pos);
+    });
+    connect(m_mainPage, &LocalMainPage::setEcrSwitchPosition,
+            this, [this](EcrSwitchPosition pos) {
+        m_controller->setEcrSwitchPosition(pos);
+    });
+
+    // 控制权操作
+    connect(m_mainPage, &LocalMainPage::forceTakeControl,
+            this, [this]() {
+        m_controller->forceTakeControl();
+    });
+    connect(m_mainPage, &LocalMainPage::yieldControl,
+            this, [this]() {
+        m_controller->yieldControl();
+    });
+
     m_pageStack->addWidget(m_mainPage);
 
     // 页面1: 机旁控制

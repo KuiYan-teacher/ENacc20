@@ -25,36 +25,25 @@ ACC20 是一套船舶主机遥控系统，采用分布式处理单元 (DPU) 架�
 ## 2. 系统架构
 
 ```
-                          +------------------+
-                          |   驾驶台 (Bridge) |
-                          |   dpu_bridge      |
-                          |   NODE_ACP (0x0A) |
-                          +--------+---------+
-                                   |
-              +--------------------+--------------------+
-              |                    |                    |
-     +--------+--------+  +------+------+  +--------+--------+
-     |   CAN 0 (主)     |  |   CAN 1 (冗余)  |  |   CAN 总线      |
-     |   250Kbps        |  |   250Kbps        |  |   双冗余架构    |
-     +--------+--------+  +--------+--------+  +--------+--------+
-              |                    |                    |
-              +--------------------+--------------------+
-                                   |
-    +----------+----------+---------+---------+----------+----------+
-    |          |          |         |         |          |          |
-+---+---+ +---+---+ +----+----+ +--+---+ +--+---+ +----+----+ +---+---+
-| LTU   | | LTU-2  | | ESU     | | RPMU | | DGU  | | MEI     | | PBT   |
-| 0x06  | | 0x07   | | 0x01    | | 0x02 | | 0x04 | | 0x05    | | 0x08  |
-|车钟   | |冗余车钟| |安全单元 | |转速   | |调速器| |主机接口 | |集控室 |
-+-------+ +--------+ +---------+ +------+ +------+ +---------+ +-------+
-                                       |              |
-                                  +----+----+    +---+---+
-                                  | RPMU-2  |    | MPP   |
-                                  | 0x03    |    | 0x09  |
-                                  |冗余转速 |    |多功能 |
-                                  +---------+    |面板   |
-                                                 +-------+
+ 驾驶台                         集控室                      主机机旁
+ ACP 0x0A + LTU 0x06           CMU/MPP 0x09               LCP 0x0C
+ LTU-2 0x07 / BWU 0x0B         PBT I/O 0x08（可选）        dpu_local
+       |                              |                         |
+=======+==============================+=========================+======= CAN0 250Kbps
+=======+==============================+=========================+======= CAN1 250Kbps
+                                      |
+                 +--------------------+--------------------+
+                 |                    |                    |
+             ESU 0x01          RPMU-1/2 0x02/03       DGU 0x04
+             独立安全保护          双冗余转速检测          数字调速
+                                                          |
+                                                       MEI 0x05
+                                                 主机传感器与执行机构
 ```
+
+每个同时在线的物理节点使用唯一节点 ID。LCP (`0x0C`) 负责机旁人机操作，MEI (`0x05`) 负责主机 I/O 和执行，两者不得共用节点地址。详细规划见 `Filedocument/ACC20节点编号与现场物理部署规划.md`。
+
+> **实施状态（2026-07-25）**：`NODE_LCP (0x0C)`、统一 DPU 心跳、双 CAN 去重、公共控制权校验和根级构建已进入代码基线。真实传感器/执行机构驱动及 HIL 安全验证尚未完成，因此仍不属于现场发布版本。
 
 ---
 
@@ -69,10 +58,11 @@ ACC20 是一套船舶主机遥控系统，采用分布式处理单元 (DPU) 架�
 | 0x05 | MEI | Main Engine Interface | 主机接口单元：起动/停车/换向执行、压力采集 |
 | 0x06 | LTU | Lever Telegraph Unit | 手柄车钟单元：手柄位置采集、挡位转换 |
 | 0x07 | LTU-2 | LTU Redundant/Wing | 冗余/翼台车钟单元 |
-| 0x08 | PBT | Pushbutton Telegraph | 集控室按钮车钟：集控室控制操作 |
-| 0x09 | MPP | Multi-Purpose Panel | 多功能面板：机旁控制操作 |
+| 0x08 | PBT | Pushbutton Telegraph | 集控室独立按钮车钟 I/O 节点；与 ECR 合并部署时保留 |
+| 0x09 | MPP | Multi-Purpose Panel | 集控室 CMU/MPP 操作站：GUI、按钮车钟和控制权请求 |
 | 0x0A | ACP | AutoChief Control Panel | 驾驶台控制面板：系统核心控制 |
 | 0x0B | BWU | Bridge Wing Unit | 翼台单元：可选扩展 |
+| 0x0C | LCP | Local Control Panel | 机旁控制面板：最高优先级就地操作 |
 
 ---
 
@@ -169,7 +159,7 @@ acc20_system/
 │               ├── acp_limiter_page.h/cpp
 │               └── acp_misc_page.h/cpp
 │
-├── dpu_ecr/                    # 集控室DPU (NODE_PBT)
+├── dpu_ecr/                    # 集控室DPU (NODE_MPP, 0x09)
 │   ├── dpu_ecr.pro
 │   ├── main.cpp
 │   ├── mainwindow.h/cpp
@@ -186,7 +176,7 @@ acc20_system/
 │           ├── ecr_engine_page.h/cpp
 │           └── ecr_alarm_page.h/cpp
 │
-├── dpu_local/                  # 机旁DPU (NODE_MPP)
+├── dpu_local/                  # 机旁DPU (NODE_LCP, 0x0C)
 │   ├── dpu_local.pro
 │   ├── main.cpp
 │   ├── mainwindow.h/cpp
@@ -245,46 +235,36 @@ acc20_system/
 
 ### 6.2 Windows 开发构建
 
-```bash
-# 进入工程目录
-cd acc20_system/dpu_bridge
-
-# 生成 Makefile
-qmake dpu_bridge.pro
-
-# 构建
-make          # 或 nmake (MSVC)
-```
+使用 Qt 5 Kit 打开根工程 `acc20_system.pro`。各 DPU 依赖 `acc20_common`
+静态库，不应再分别打开单节点 `.pro` 作为首次构建入口。
 
 ### 6.3 Linux ARM 目标构建
 
 ```bash
-# 交叉编译 (ARM)
-cd acc20_system/dpu_bridge
-qmake dpu_bridge.pro
-make
+cd acc20_system
+ACC20_QMAKE=/opt/toolchain/aarch64/bin/qmake ./build_wsl.sh arm_build
 
 # 安装到目标平台
-make install  # 安装到 /opt/acc20/bin
+cd arm_build
+make install
 ```
 
 ### 6.4 构建车钟DPU (无GUI)
 
 ```bash
-cd acc20_system/dpu_ltu
-qmake dpu_ltu.pro
-make
+cd acc20_system
+./build_wsl.sh
+cd Wsl_build
+make sub-dpu_ltu-dpu_ltu-pro -j"$(nproc)"
 ```
 
 ### 6.5 构建系统测试
 
 ```bash
-cd acc20_system/system_test
-qmake system_test.pro
-make
-
-# 运行测试
-./SystemTest
+cd acc20_system
+./build_wsl.sh
+cd system_test
+../Wsl_build/system_test/SystemTest
 ```
 
 ### 6.6 条件编译宏
@@ -372,14 +352,15 @@ SampleIntervalMs=10        # 手柄采样周期 (ms)
 
 ### 8.3 集控室DPU (dpu_ecr/)
 
-- **节点ID**: NODE_PBT (0x08)
-- **功能**: 集控室控制操作，包括主机起停、转速设定、控制权切换。
+- **节点ID**: NODE_MPP (0x09)
+- **功能**: 集控室 CMU/MPP 控制操作，包括主机起停、转速设定、按钮车钟和控制权切换。
+- **PBT说明**: 独立 PBT I/O 节点使用 NODE_PBT (0x08)；PBT 与 ECR 合并部署时，`dpu_ecr` 只以 0x09 作为 CAN 身份。
 - **控制器**: EcrController
 
 ### 8.4 机旁DPU (dpu_local/)
 
-- **节点ID**: NODE_MPP (0x09)
-- **功能**: 机旁控制操作，最高优先级，可强制切换控制权。
+- **节点ID**: NODE_LCP (0x0C)
+- **功能**: 机旁控制操作，最高优先级，可强制切换控制权；命令由 MEI (0x05) 执行。
 - **控制器**: LocalController
 
 ### 8.5 车钟DPU (dpu_ltu/)

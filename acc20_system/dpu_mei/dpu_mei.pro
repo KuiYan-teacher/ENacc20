@@ -27,22 +27,16 @@ HEADERS += \
 INCLUDEPATH += \
     $$PWD \
     $$PWD/src \
+    $$PWD/src/core \
+    $$PWD/src/io \
+    $$PWD/src/config \
     $$PWD/../common
 
-SOURCES += \
-    ../common/can_protocol.cpp \
-    ../common/can_interface.cpp \
-    ../common/dpu_base.cpp \
-    ../common/app_config.cpp
-
-HEADERS += \
-    ../common/can_interface.h \
-    ../common/dpu_base.h \
-    ../common/app_config.h \
-    ../common/can_protocol.h
+ACC20_COMMON_DIR = $$clean_path($$PWD/../common)
+include($$ACC20_COMMON_DIR/acc20_common_link.pri)
 
 win32 {
-    DEFINES += ACC20_DEV_MODE ACC20_NO_HARDWARE
+    DEFINES += ACC20_DEV_MODE ACC20_NO_CAN_HARDWARE ACC20_NO_HARDWARE
 }
 
 unix:!macx {

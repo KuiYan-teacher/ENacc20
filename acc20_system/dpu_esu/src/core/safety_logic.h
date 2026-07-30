@@ -120,6 +120,9 @@ public:
     /// 取消停车报警 (SHUT_DOWN)
     void cancelShutDown();
 
+    /// 立即触发并锁存紧急停车输出，不经过参数延时。
+    void triggerEmergencyShutDown();
+
     /// 取消指定参数的报警
     /// @param paramId 参数ID
     void cancelAlarm(SafetyParamId paramId);

@@ -10,6 +10,7 @@
 #include <QDebug>
 #include <QTest>
 #include <QElapsedTimer>
+#include <QSettings>
 
 // 前向声明测试类
 class TestCanProtocol;
@@ -30,7 +31,6 @@ TestRunner::TestRunner(QObject *parent)
     , m_settings(nullptr)
 {
 }
-
 TestRunner::~TestRunner()
 {
     delete m_canSimulator;
@@ -203,7 +203,10 @@ bool TestRunner::runTest(const TestCase &tc)
             // CAN ID编码测试
             uint32_t id = CanFrame::makeCanId(CAN_FUNC_TELEGRAPH, NODE_LTU,
                                                NODE_BROADCAST, 0);
-            QVERIFY2(id != 0, "CAN ID不应为0");
+            if (id == 0) {
+                qWarning() << "CAN ID 不应为 0";
+                return false;
+            }
 
             CanFunctionType func = static_cast<CanFunctionType>((id >> 21) & 0xFF);
             DpuNodeId src = static_cast<DpuNodeId>((id >> 13) & 0xFF);
@@ -347,14 +350,14 @@ bool TestRunner::runTest(const TestCase &tc)
             m_canSimulator->clearLog();
             CanMsgHeartbeat hb;
             std::memset(&hb, 0, sizeof(hb));
-            hb.nodeId = static_cast<uint8_t>(NODE_PBT);
+            hb.nodeId = static_cast<uint8_t>(NODE_MPP);
             hb.canAStatus = static_cast<uint8_t>(CAN_BUS_ACTIVE);
             hb.canBStatus = static_cast<uint8_t>(CAN_BUS_ACTIVE);
             hb.uptime = 0;
 
             CanFrame frame;
             frame.from(hb);
-            frame.id = CanFrame::makeCanId(CAN_FUNC_HEARTBEAT, NODE_PBT,
+            frame.id = CanFrame::makeCanId(CAN_FUNC_HEARTBEAT, NODE_MPP,
                                             NODE_BROADCAST);
             m_canSimulator->injectFrame(frame);
 
@@ -372,7 +375,7 @@ bool TestRunner::runTest(const TestCase &tc)
 
             CanFrame frame;
             frame.from(req);
-            frame.id = CanFrame::makeCanId(CAN_FUNC_TRANSFER_REQ, NODE_PBT,
+            frame.id = CanFrame::makeCanId(CAN_FUNC_TRANSFER_REQ, NODE_MPP,
                                             NODE_BROADCAST);
             m_canSimulator->injectFrame(frame);
 
@@ -572,7 +575,7 @@ bool TestRunner::runTest(const TestCase &tc)
             req.requestType = 1; // 确认
             CanFrame frame2;
             frame2.from(req);
-            frame2.id = CanFrame::makeCanId(CAN_FUNC_TRANSFER_REQ, NODE_PBT,
+            frame2.id = CanFrame::makeCanId(CAN_FUNC_TRANSFER_REQ, NODE_MPP,
                                              NODE_BROADCAST);
             m_canSimulator->injectFrame(frame2);
 
@@ -590,14 +593,14 @@ bool TestRunner::runTest(const TestCase &tc)
 
             CanFrame frame;
             frame.from(req);
-            frame.id = CanFrame::makeCanId(CAN_FUNC_TRANSFER_REQ, NODE_PBT,
+            frame.id = CanFrame::makeCanId(CAN_FUNC_TRANSFER_REQ, NODE_MPP,
                                             NODE_BROADCAST);
             m_canSimulator->injectFrame(frame);
 
             req.requestType = 1;
             CanFrame frame2;
             frame2.from(req);
-            frame2.id = CanFrame::makeCanId(CAN_FUNC_TRANSFER_REQ, NODE_MPP,
+            frame2.id = CanFrame::makeCanId(CAN_FUNC_TRANSFER_REQ, NODE_LCP,
                                              NODE_BROADCAST);
             m_canSimulator->injectFrame(frame2);
 
@@ -611,11 +614,12 @@ bool TestRunner::runTest(const TestCase &tc)
             std::memset(&req, 0, sizeof(req));
             req.fromPosition = static_cast<uint8_t>(CONTROL_BRIDGE);
             req.toPosition   = static_cast<uint8_t>(CONTROL_LOCAL);
-            req.requestType  = 0;
+            req.requestType  = TRANSFER_FORCE;
+            req.flags = 1;
 
             CanFrame frame;
             frame.from(req);
-            frame.id = CanFrame::makeCanId(CAN_FUNC_TRANSFER_REQ, NODE_MPP,
+            frame.id = CanFrame::makeCanId(CAN_FUNC_TRANSFER_REQ, NODE_LCP,
                                             NODE_BROADCAST);
             m_canSimulator->injectFrame(frame);
 
@@ -627,14 +631,3 @@ bool TestRunner::runTest(const TestCase &tc)
     qWarning() << "[TestRunner] 未知测试:" << tc.category << "/" << tc.name;
     return false;
 }
-
-// QVERIFY2 辅助宏 (非QTest上下文中使用)
-// 注意: 在非QTest上下文中, QVERIFY2仅为断言输出
-#undef QVERIFY2
-#define QVERIFY2(condition, message) \
-    do { \
-        if (!(condition)) { \
-            qWarning() << "断言失败:" << message; \
-            return false; \
-        } \
-    } while(0)

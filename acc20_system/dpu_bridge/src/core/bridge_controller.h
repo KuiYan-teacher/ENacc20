@@ -73,6 +73,12 @@ public slots:
     /// 请求控制权切换
     void requestControlChange(int target);
 
+    /// 确认控制权切换
+    void confirmControlTransfer(int toPosition);
+
+    /// 拒绝控制权切换
+    void rejectControlTransfer(int toPosition);
+
     // ===================== 转换开关状态同步 =====================
     /// 设置机旁转换开关位置（从CAN消息同步）
     void setLocalSwitchPosition(LocalSwitchPosition pos);
@@ -111,8 +117,8 @@ signals:
     /// 通信状态变化
     void commStatusChanged(bool canOk, bool modbusOk);
 
-    /// 发送CAN帧（连接到CanInterface::sendFrame）
-    void sendCanFrame(const CanFrame &frame);
+    /// 控制权切换请求（需要UI确认）
+    void transferRequested(int from, int to);
 
 private:
     void connectSignals();
@@ -143,10 +149,6 @@ private:
     ControlPositionManager *m_ctrlPos;
     AlarmManager *m_alarmMgr;
     BridgeConfig *m_config;
-    CanInterface *m_canInterface;
-
-    // 定时器
-    QTimer *m_dataRefreshTimer;
 };
 
 #endif // BRIDGE_CONTROLLER_H

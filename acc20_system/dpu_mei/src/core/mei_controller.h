@@ -6,6 +6,7 @@
 #include "sensor_interface.h"
 #include "actuator_interface.h"
 #include "mei_config.h"
+#include "control_authority.h"
 
 // ============================================================
 // ACC20 主机接口DPU控制器
@@ -34,6 +35,7 @@ public:
 
     /// 初始化 MEI 节点
     bool initialize() override;
+    bool initialize(const QString &configPath);
 
     /// 处理接收到的 CAN 帧
     void processCanFrame(const CanFrame &frame) override;
@@ -101,6 +103,7 @@ private:
     SensorInterface *m_sensor;         ///< 传感器接口
     ActuatorInterface *m_actuator;     ///< 执行机构接口
     MeiConfig       *m_config;         ///< 配置管理
+    ControlAuthorityManager *m_authority; ///< 控制权与命令来源校验
 };
 
 #endif // ACC20_MEI_CONTROLLER_H

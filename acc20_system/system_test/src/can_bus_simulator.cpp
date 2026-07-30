@@ -121,6 +121,8 @@ void CanBusSimulator::broadcastFrame(const CanFrame &frame)
 
 void CanBusSimulator::routeFrame(const CanFrame &frame, int channel)
 {
+    Q_UNUSED(channel);
+
     DpuNodeId target = frame.targetNode();
 
     if (target == NODE_BROADCAST) {
@@ -180,8 +182,8 @@ void CanBusSimulator::startReplay(double speed)
     // 计算回放间隔 (根据消息时间间隔和速度倍率)
     if (m_logEntries.size() > 1) {
         int64_t interval = m_logEntries[1].timestamp - m_logEntries[0].timestamp;
-        interval = qMax(1LL, static_cast<int64_t>(interval / speed));
-        m_replayTimer->start(static_cast<int>(qMin(interval, 1000LL)));
+        interval = qMax<int64_t>(1, static_cast<int64_t>(interval / speed));
+        m_replayTimer->start(static_cast<int>(qMin<int64_t>(interval, 1000)));
     } else {
         m_replayTimer->start(10);
     }
@@ -219,7 +221,7 @@ void CanBusSimulator::onReplayTick()
     if (m_replayIndex < m_logEntries.size()) {
         int64_t interval = m_logEntries[m_replayIndex].timestamp -
                            entry.timestamp;
-        interval = qMax(1LL, static_cast<int64_t>(interval / m_replaySpeed));
-        m_replayTimer->setInterval(static_cast<int>(qMin(interval, 1000LL)));
+        interval = qMax<int64_t>(1, static_cast<int64_t>(interval / m_replaySpeed));
+        m_replayTimer->setInterval(static_cast<int>(qMin<int64_t>(interval, 1000)));
     }
 }

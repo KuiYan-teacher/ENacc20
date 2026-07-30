@@ -24,9 +24,7 @@ BridgeController::BridgeController(QObject *parent)
     , m_dataModel(new EngineDataModel(this))
     , m_ctrlPos(new ControlPositionManager(this))
     , m_alarmMgr(new AlarmManager(m_dataModel, this))
-    , m_config(new BridgeConfig("../bridge_config.ini", this))
-    , m_dataRefreshTimer(new QTimer(this))
-    , m_canInterface(new CanInterface(NODE_ACP, this))
+    , m_config(nullptr)
 {
 }
 
@@ -52,10 +50,13 @@ void BridgeController::processCanFrame(const CanFrame &frame)
 // ============================================================
 bool BridgeController::initialize(const QString &configPath)
 {
-    Q_UNUSED(configPath)
     qDebug() << "[BridgeController] Initializing Bridge DPU (NODE_ACP = 0x0A)...";
 
     // 1. 加载配置
+    const QString resolvedPath = configPath.isEmpty()
+                               ? QStringLiteral("bridge_config.ini")
+                               : configPath;
+    m_config = new BridgeConfig(resolvedPath, this);
     m_config->load();
     m_dataModel->setMinRpmLimit(m_config->minStableRpm());
     m_dataModel->setMaxRpmLimit(m_config->maxRpm());
@@ -66,27 +67,16 @@ bool BridgeController::initialize(const QString &configPath)
     connectSignals();
     connectDemoSignals();
 
-    // 3. 初始化 CAN 通信
+    // 3. CAN 接口由 main 创建并通过 DpuBase::setCanInterface 注入
     QString can0If = m_config->can0Interface();
     QString can1If = m_config->can1Interface();
     qDebug() << "[BridgeController] CAN 接口: CAN0 =" << can0If << " CAN1 =" << can1If;
-
-    if (m_canInterface->initialize(can0If, can1If, m_config->canBaudRate())) {
-        qDebug() << "[BridgeController] CAN 接口初始化成功";
-        // 连接 CAN 帧信号
-        connect(m_canInterface, &CanInterface::frameReceived,
-                this, &BridgeController::handleCanFrame);
-        // 设置到基类
-        setCanInterface(m_canInterface);
-    } else {
-        qDebug() << "[BridgeController] CAN 接口初始化失败，使用桩模式";
-    }
 
     // 4. 启动数据刷新定时器（50ms周期）
     m_dataRefreshTimer->start(50);
 
     // 5. 启动心跳（使用DpuBase基类的心跳机制）
-    startHeartbeat(1000);
+    startHeartbeat(100);
 
     // 6. 设置初始状态
     m_dataModel->setSetpointRpm(0);
@@ -138,15 +128,16 @@ void BridgeController::connectSignals()
 
 void BridgeController::connectDemoSignals()
 {
-    // 控制权请求时自动确认（演示模式）
+    // 演示模式：控制权请求时打印日志
+    // 实际确认由UI处理
     connect(m_ctrlPos, &ControlPositionManager::transferRequested,
             this, [this](ControlPosition from, ControlPosition to) {
-        qDebug() << "[DEMO] Auto-confirming transfer from"
+        qDebug() << "[DEMO] Transfer requested from"
                  << ControlPositionManager::positionName(from)
-                 << "to" << ControlPositionManager::positionName(to);
-        QTimer::singleShot(300, this, [this, from, to]() {
-            m_ctrlPos->confirmTransfer(from, to);
-        });
+                 << "to" << ControlPositionManager::positionName(to)
+                 << "- waiting for UI confirmation";
+        // 转发信号给UI
+        emit transferRequested(static_cast<int>(from), static_cast<int>(to));
     });
 }
 
@@ -192,6 +183,35 @@ void BridgeController::requestControlChange(int target)
     sendTransferRequest(m_dataModel->currentControl(), pos, 0); // 0 = 请求
 
     m_ctrlPos->requestControl(pos);
+}
+
+void BridgeController::confirmControlTransfer(int toPosition)
+{
+    ControlPosition to = static_cast<ControlPosition>(toPosition);
+    ControlPosition from = m_dataModel->currentControl();
+
+    qDebug() << "[BridgeController] Confirming transfer to" << ControlPositionManager::positionName(to);
+
+    // 发送确认CAN消息
+    sendTransferRequest(from, to, 1); // 1 = 确认
+
+    // 执行切换
+    m_ctrlPos->confirmTransfer(from, to);
+    m_dataModel->setCurrentControl(to);
+}
+
+void BridgeController::rejectControlTransfer(int toPosition)
+{
+    ControlPosition to = static_cast<ControlPosition>(toPosition);
+    ControlPosition from = m_dataModel->currentControl();
+
+    qDebug() << "[BridgeController] Rejecting transfer to" << ControlPositionManager::positionName(to);
+
+    // 发送拒绝CAN消息
+    sendTransferRequest(from, to, 2); // 2 = 拒绝
+
+    // 拒绝切换
+    m_ctrlPos->rejectTransfer(from, to);
 }
 
 // ============================================================
@@ -287,12 +307,13 @@ void BridgeController::processCanFrameInternal(quint32 id, const QByteArray &dat
     case CAN_FUNC_RPM_DATA: {
         // 转速数据来自 RPMU1/RPMU2
         if (data.size() >= 8) {
-            const CanMsgRpm *msg = reinterpret_cast<const CanMsgRpm*>(data.constData());
-            if (msg->status == 1) {
-                m_dataModel->setCurrentRpm(msg->currentRpm);
-                m_dataModel->setSetpointRpm(msg->setpointRpm);
-                qDebug() << "[CAN] RPM data: current=" << msg->currentRpm
-                         << " setpoint=" << msg->setpointRpm;
+            CanMsgRpm msg{};
+            std::memcpy(&msg, data.constData(), sizeof(msg));
+            if (msg.status == 1) {
+                m_dataModel->setCurrentRpm(msg.currentRpm);
+                m_dataModel->setSetpointRpm(msg.setpointRpm);
+                qDebug() << "[CAN] RPM data: current=" << msg.currentRpm
+                         << " setpoint=" << msg.setpointRpm;
             }
         }
         break;
@@ -301,9 +322,10 @@ void BridgeController::processCanFrameInternal(quint32 id, const QByteArray &dat
     case CAN_FUNC_PRESSURE_DATA: {
         // 压力数据来自 MEI
         if (data.size() >= 8) {
-            const CanMsgPressure *msg = reinterpret_cast<const CanMsgPressure*>(data.constData());
-            m_dataModel->setStartAirPressure(msg->startAirPressure);
-            qDebug() << "[CAN] Pressure data: startAir=" << msg->startAirPressure << " bar";
+            CanMsgPressure msg{};
+            std::memcpy(&msg, data.constData(), sizeof(msg));
+            m_dataModel->setStartAirPressure(msg.startAirPressure);
+            qDebug() << "[CAN] Pressure data: startAir=" << msg.startAirPressure << " bar";
         }
         break;
     }
@@ -311,9 +333,10 @@ void BridgeController::processCanFrameInternal(quint32 id, const QByteArray &dat
     case CAN_FUNC_FUEL_DATA: {
         // 燃油数据来自 DGU
         if (data.size() >= 8) {
-            const CanMsgFuel *msg = reinterpret_cast<const CanMsgFuel*>(data.constData());
-            m_dataModel->setFuelIndex(msg->fuelIndex);
-            qDebug() << "[CAN] Fuel data: index=" << msg->fuelIndex << "%";
+            CanMsgFuel msg{};
+            std::memcpy(&msg, data.constData(), sizeof(msg));
+            m_dataModel->setFuelIndex(msg.fuelIndex);
+            qDebug() << "[CAN] Fuel data: index=" << msg.fuelIndex << "%";
         }
         break;
     }
@@ -321,17 +344,18 @@ void BridgeController::processCanFrameInternal(quint32 id, const QByteArray &dat
     case CAN_FUNC_ALARM_DATA: {
         // 报警数据来自 ESU/MEI
         if (data.size() >= 8) {
-            const CanMsgAlarm *msg = reinterpret_cast<const CanMsgAlarm*>(data.constData());
-            AlarmType type = static_cast<AlarmType>(msg->alarmType);
-            bool active = (msg->alarmState == 1);
+            CanMsgAlarm msg{};
+            std::memcpy(&msg, data.constData(), sizeof(msg));
+            AlarmType type = static_cast<AlarmType>(msg.alarmType);
+            bool active = (msg.alarmState == 1);
             if (active) {
-                m_alarmMgr->triggerAlarm(msg->alarmId,
-                    QString("CAN Alarm %1").arg(msg->alarmId), type);
+                m_alarmMgr->triggerAlarm(msg.alarmId,
+                    QString("CAN Alarm %1").arg(msg.alarmId), type);
             } else {
-                m_alarmMgr->clearAlarm(msg->alarmId);
+                m_alarmMgr->clearAlarm(msg.alarmId);
             }
-            qDebug() << "[CAN] Alarm data: id=" << msg->alarmId
-                     << " type=" << msg->alarmType << " state=" << msg->alarmState;
+            qDebug() << "[CAN] Alarm data: id=" << msg.alarmId
+                     << " type=" << msg.alarmType << " state=" << msg.alarmState;
         }
         break;
     }
@@ -339,31 +363,36 @@ void BridgeController::processCanFrameInternal(quint32 id, const QByteArray &dat
     case CAN_FUNC_TRANSFER_REQ: {
         // 控制权切换请求
         if (data.size() >= 8) {
-            const CanMsgTransferReq *msg = reinterpret_cast<const CanMsgTransferReq*>(data.constData());
-            ControlPosition from = static_cast<ControlPosition>(msg->fromPosition);
-            ControlPosition to = static_cast<ControlPosition>(msg->toPosition);
-            int reqType = msg->requestType;
+            CanMsgTransferReq msg{};
+            std::memcpy(&msg, data.constData(), sizeof(msg));
+            ControlPosition from = static_cast<ControlPosition>(msg.fromPosition);
+            ControlPosition to = static_cast<ControlPosition>(msg.toPosition);
+            int reqType = msg.requestType;
 
             if (reqType == 0) {
                 // 请求
                 qDebug() << "[CAN] Transfer request: from=" << controlPositionCN(from)
                          << " to=" << controlPositionCN(to);
 
-                // 驾驶台是最低优先级，高优先级请求无条件接受
-                if (ControlPositionManager::priority(to) > ControlPositionManager::priority(m_dataModel->currentControl())) {
-                    qDebug() << "[CAN] Higher priority request - auto accepting";
+                // 检查是否需要确认
+                if (m_ctrlPos->needsConfirmation(m_dataModel->currentControl(), to)) {
+                    // 需要确认，发出信号给UI
+                    qDebug() << "[CAN] Transfer requires confirmation";
+                    emit transferRequested(static_cast<int>(from), static_cast<int>(to));
+                } else {
+                    // 不需要确认，直接切换
+                    qDebug() << "[CAN] Transfer auto-accepted (no confirmation needed)";
                     ControlPosition prevPos = m_dataModel->currentControl();
                     m_ctrlPos->forceSwitch(to);
                     m_dataModel->setCurrentControl(to);
                 }
-            } else if (reqType == 1) {
-                // 确认
+            } else if (reqType == TRANSFER_ACCEPT ||
+                       reqType == TRANSFER_COMMIT ||
+                       reqType == TRANSFER_FORCE) {
+                // 已提交或机旁强制切换，from/to 始终保持原位置→目标位置。
                 qDebug() << "[CAN] Transfer confirmed: from=" << controlPositionCN(from)
                          << " to=" << controlPositionCN(to);
-                // 注意: 确认消息中from=原请求的to，to=原请求的from
-                // Bridge请求切换到ECR，ECR确认时from=ECR, to=BRIDGE
-                // 所以这里需要调用 confirmTransfer(to, from) 来正确更新状态
-                m_ctrlPos->confirmTransfer(to, from);
+                m_ctrlPos->forceSwitch(to);
                 m_dataModel->setCurrentControl(to);
             } else if (reqType == 2) {
                 // 拒绝
@@ -377,18 +406,20 @@ void BridgeController::processCanFrameInternal(quint32 id, const QByteArray &dat
     case CAN_FUNC_STATUS_DATA: {
         // DPU 状态数据（包含转换开关状态同步）
         if (data.size() >= 8) {
-            const CanMsgStatus *msg = reinterpret_cast<const CanMsgStatus*>(data.constData());
+            CanMsgStatus msg{};
+            std::memcpy(&msg, data.constData(), sizeof(msg));
             qDebug() << "[CAN] Node status:" << dpuNodeName(srcNode)
-                     << " state=" << static_cast<int>(msg->nodeState);
+                     << " state=" << static_cast<int>(msg.nodeState);
 
-            // 从机旁或集控室同步转换开关状态
-            // 使用保留字节传递开关状态
-            if (srcNode == NODE_MEI || srcNode == NODE_MPP) {
-                // 解析转换开关状态（非标准格式，使用额外字节）
-                // data[5] = localSwitch, data[6] = ecrSwitch
-                if (data.size() >= 7) {
-                    LocalSwitchPosition localSw = static_cast<LocalSwitchPosition>(data[5]);
-                    EcrSwitchPosition ecrSw = static_cast<EcrSwitchPosition>(data[6]);
+            // LCP/MPP 使用 CanMsgSwitchState 的 bytes 0..2 同步转换开关。
+            if (srcNode == NODE_LCP || srcNode == NODE_MPP) {
+                if (data.size() >= static_cast<int>(sizeof(CanMsgSwitchState))) {
+                    CanMsgSwitchState switchState{};
+                    std::memcpy(&switchState, data.constData(), sizeof(switchState));
+                    LocalSwitchPosition localSw =
+                        static_cast<LocalSwitchPosition>(switchState.localSwitch);
+                    EcrSwitchPosition ecrSw =
+                        static_cast<EcrSwitchPosition>(switchState.ecrSwitch);
                     qDebug() << "[CAN] Switch states: local=" << localSwitchCN(localSw)
                              << " ecr=" << ecrSwitchCN(ecrSw);
                     m_ctrlPos->setLocalSwitchPosition(localSw);
@@ -430,12 +461,7 @@ void BridgeController::sendTelegraphCommand(int leverPos, int gear, int auxState
                << " gear=" << gear << " aux=" << auxState
                << " CAN-ID=0x" << QString::number(frame.id, 16);
 
-    // 通过 CAN 接口发送
-    if (m_canInterface) {
-        m_canInterface->sendFrame(frame);
-    } else {
-        qWarning() << "[BridgeController] m_canInterface is null!";
-    }
+    DpuBase::sendCanFrame(frame);
 }
 
 void BridgeController::sendEngineCommand(int command, int param)
@@ -447,17 +473,14 @@ void BridgeController::sendEngineCommand(int command, int param)
 
     CanFrame frame;
     frame.from(cmd);
-    frame.id = CanFrame::makeCanId(CAN_FUNC_ENGINE_CMD, NODE_ACP, NODE_BROADCAST);
-
-    // 通过 CAN 接口发送
-    if (m_canInterface) {
-        m_canInterface->sendFrame(frame);
-    }
+    const DpuNodeId destination =
+        command == static_cast<int>(CMD_ESTOP) ? NODE_BROADCAST : NODE_MEI;
+    frame.id = CanFrame::makeCanId(CAN_FUNC_ENGINE_CMD, NODE_ACP, destination);
+    DpuBase::sendCanFrame(frame);
 
     qDebug() << "[BridgeController] Engine command sent: cmd=" << command
              << " param=" << param;
 
-    emit sendCanFrame(frame);
 }
 
 void BridgeController::sendTransferRequest(ControlPosition from, ControlPosition to, int requestType)
@@ -474,7 +497,7 @@ void BridgeController::sendTransferRequest(ControlPosition from, ControlPosition
     // 确定目标节点
     DpuNodeId dstNode = NODE_BROADCAST;
     if (to == CONTROL_LOCAL) {
-        dstNode = NODE_MEI; // 机旁控制节点
+        dstNode = NODE_LCP; // 机旁控制节点
     } else if (to == CONTROL_ECR) {
         dstNode = NODE_MPP; // 集控室节点
     }
@@ -486,14 +509,7 @@ void BridgeController::sendTransferRequest(ControlPosition from, ControlPosition
                << " type=" << requestType
                << " CAN-ID=0x" << QString::number(frame.id, 16);
 
-    // 通过 CAN 接口发送
-    if (m_canInterface) {
-        m_canInterface->sendFrame(frame);
-    } else {
-        qWarning() << "[BridgeController] m_canInterface is null!";
-    }
-    
-    emit sendCanFrame(frame);
+    DpuBase::sendCanFrame(frame);
 }
 
 void BridgeController::onDataRefresh()

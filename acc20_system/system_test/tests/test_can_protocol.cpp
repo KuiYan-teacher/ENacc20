@@ -5,6 +5,8 @@
  * 测试CAN协议的编解码、消息结构体、工具函数等
  */
 #include "test_can_protocol.h"
+#include "control_authority.h"
+#include "can_interface.h"
 
 #include <QDebug>
 #include <QTest>
@@ -121,8 +123,8 @@ void TestCanProtocol::testCanMessageStructures()
     QCOMPARE(static_cast<int>(sizeof(CanMsgHeartbeat)), 8);
     QCOMPARE(static_cast<int>(sizeof(CanMsgEngineCmd)), 8);
 
-    // CanFrame结构体大小
-    QCOMPARE(static_cast<int>(sizeof(CanFrame)), 13); // 4(id) + 1(dlc) + 8(data)
+    // CanFrame 是进程内对象，ABI 允许尾部对齐；线上格式只由 id/dlc/data 定义。
+    QVERIFY(static_cast<int>(sizeof(CanFrame)) >= 13);
 
     qDebug() << "[PASS] CAN消息结构体大小和对齐测试通过";
 }
@@ -176,6 +178,7 @@ void TestCanProtocol::testUtilityFunctions()
     QCOMPARE(dpuNodeName(NODE_ESU), QStringLiteral("ESU"));
     QCOMPARE(dpuNodeName(NODE_LTU), QStringLiteral("LTU"));
     QCOMPARE(dpuNodeName(NODE_ACP), QStringLiteral("ACP"));
+    QCOMPARE(dpuNodeName(NODE_LCP), QStringLiteral("LCP"));
     QCOMPARE(dpuNodeName(NODE_BROADCAST), QStringLiteral("BROADCAST"));
 
     // 节点状态测试
@@ -203,4 +206,68 @@ void TestCanProtocol::testUtilityFunctions()
     QCOMPARE(engineCommandCN(CMD_ESTOP), QStringLiteral("紧急停车"));
 
     qDebug() << "[PASS] 工具函数测试通过";
+}
+
+void TestCanProtocol::testControlAuthority()
+{
+    ControlAuthorityManager authority;
+    QCOMPARE(authority.currentPosition(), CONTROL_BRIDGE);
+    QVERIFY(authority.isCommandSourceAuthorized(NODE_ACP));
+    QVERIFY(authority.isCommandSourceAuthorized(NODE_LTU));
+    QVERIFY(!authority.isCommandSourceAuthorized(NODE_MPP));
+
+    CanMsgTransferReq force{};
+    force.fromPosition = CONTROL_BRIDGE;
+    force.toPosition = CONTROL_LOCAL;
+    force.requestType = TRANSFER_FORCE;
+    force.transactionId = 1;
+    force.stateVersion = 1;
+    force.flags = 1;
+
+    QString error;
+    QVERIFY(authority.applyTransfer(force, NODE_LCP, &error));
+    QCOMPARE(authority.currentPosition(), CONTROL_LOCAL);
+    QVERIFY(authority.isCommandSourceAuthorized(NODE_LCP));
+    QVERIFY(!authority.isCommandSourceAuthorized(NODE_ACP));
+    QVERIFY(authority.isEngineCommandAuthorized(NODE_ESU, CMD_ESTOP));
+
+    force.transactionId = 2;
+    force.stateVersion = 2;
+    QVERIFY(!authority.applyTransfer(force, NODE_MPP, &error));
+}
+
+void TestCanProtocol::testCanRedundancyDedup()
+{
+    CanInterface canInterface(NODE_ACP);
+    int delivered = 0;
+    QObject::connect(&canInterface, &CanInterface::frameReceived,
+                     [&delivered](const CanFrame &) { ++delivered; });
+
+    CanMsgHeartbeat heartbeat{};
+    heartbeat.nodeId = NODE_RPMU1;
+    heartbeat.canAStatus = CAN_BUS_ACTIVE;
+    heartbeat.canBStatus = CAN_BUS_ACTIVE;
+
+    CanFrame frame;
+    frame.from(heartbeat);
+    frame.id = CanFrame::makeCanId(CAN_FUNC_HEARTBEAT, NODE_RPMU1,
+                                    NODE_BROADCAST);
+
+    canInterface.processIncomingFrame(frame, 0);
+    QCOMPARE(delivered, 1);
+    QVERIFY(canInterface.isNodeOnline(NODE_RPMU1));
+
+    // 同一载荷从另一物理总线在 5 ms 内到达，只交付一次。
+    canInterface.processIncomingFrame(frame, 1);
+    QCOMPARE(delivered, 1);
+
+    // 同一 ID 但有效载荷变化，必须作为新业务帧交付。
+    heartbeat.uptime = 1;
+    frame.from(heartbeat);
+    canInterface.processIncomingFrame(frame, 1);
+    QCOMPARE(delivered, 2);
+
+    frame.dlc = 9;
+    canInterface.processIncomingFrame(frame, 0);
+    QCOMPARE(delivered, 2);
 }

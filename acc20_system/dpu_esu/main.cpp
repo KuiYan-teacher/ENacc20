@@ -19,6 +19,7 @@
 #include "src/core/esu_controller.h"
 #include "src/config/esu_config.h"
 #include "../common/can_interface.h"
+#include "../common/config_path.h"
 
 int main(int argc, char *argv[])
 {
@@ -34,7 +35,9 @@ int main(int argc, char *argv[])
     qDebug() << "========================================";
 
     // 加载配置文件 (从源代码目录读取)
-    EsuConfig config("../esu_config.ini");
+    const QString configPath =
+        ConfigPath::resolve(QStringLiteral("esu_config.ini"), app.arguments());
+    EsuConfig config(configPath);
     if (!config.load()) {
         qWarning() << "[ESU] 配置加载失败, 使用默认值";
     }
@@ -64,7 +67,7 @@ int main(int argc, char *argv[])
                      &controller, &EsuController::processCanFrame);
 
     // 初始化控制器
-    if (!controller.initialize("esu_config.ini")) {
+    if (!controller.initialize(configPath)) {
         qCritical("[ESU] 初始化失败, 程序退出");
         return -1;
     }

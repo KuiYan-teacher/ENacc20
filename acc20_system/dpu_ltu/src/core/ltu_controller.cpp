@@ -61,18 +61,10 @@ bool LtuController::initialize()
     // 2. 设置滞回阈值
     m_hysteresis = m_config.hysteresis();
 
-    // 3. 创建CAN接口 (桩模式或真实硬件)
-#ifndef ACC20_NO_CAN_HARDWARE
-    CanInterface *canIf = new CanInterface(m_nodeId, this);
-    canIf->initialize(m_config.can0Interface(),
-                      m_config.can1Interface(),
-                      m_config.canBaudRate());
-    setCanInterface(canIf);
-    connect(canIf, &CanInterface::frameReceived,
-            this, &LtuController::processCanFrame);
-#else
-    qDebug() << "[" << m_nodeName << "] CAN桩模式: 不连接真实CAN总线";
-#endif
+    // 3. CAN 接口由 main 创建并注入，所有 DPU 使用同一生命周期模式。
+    if (!m_canInterface) {
+        qWarning() << "[" << m_nodeName << "] CAN 接口尚未注入";
+    }
 
     // 4. 启动心跳定时器
     startHeartbeat(m_config.heartbeatIntervalMs());

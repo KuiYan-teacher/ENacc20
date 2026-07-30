@@ -20,8 +20,19 @@ QString dpuNodeName(DpuNodeId id)
     case NODE_MPP:       return QStringLiteral("MPP");
     case NODE_ACP:       return QStringLiteral("ACP");
     case NODE_BWU:       return QStringLiteral("BWU");
+    case NODE_LCP:       return QStringLiteral("LCP");
     default:             return QStringLiteral("UNKNOWN");
     }
+}
+
+bool isKnownDpuNode(DpuNodeId id, bool allowBroadcast)
+{
+    const int value = static_cast<int>(id);
+    if (allowBroadcast && id == NODE_BROADCAST) {
+        return true;
+    }
+    return value >= static_cast<int>(NODE_ESU)
+        && value <= static_cast<int>(NODE_LCP);
 }
 
 /// 节点 ID 转描述 (英文全称)
@@ -40,6 +51,7 @@ QString dpuNodeDescription(DpuNodeId id)
     case NODE_MPP:       return QStringLiteral("Multi-Purpose Panel");
     case NODE_ACP:       return QStringLiteral("AutoChief Control Panel");
     case NODE_BWU:       return QStringLiteral("Bridge Wing Unit");
+    case NODE_LCP:       return QStringLiteral("Local Control Panel");
     default:             return QStringLiteral("Unknown Node");
     }
 }

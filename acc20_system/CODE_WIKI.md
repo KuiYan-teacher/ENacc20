@@ -23,7 +23,7 @@
 ┌───────────────────────────▼──────────────────────────────┐
 │                    功能 DPU 节点                         │
 │  LTU (车钟) · RPMU (转速) · DGU (调速器) · MEI (主机接口) │
-│  ESU (安全) · PBT (集控室) · MPP (多功能面板) · ACP (驾驶台)│
+│  ESU (安全) · MPP (集控室) · LCP (机旁) · ACP (驾驶台)     │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -38,12 +38,13 @@
 | 0x05    | MEI     | Main Engine Interface   | `dpu_mei/`      | 起动/停车/换向、压力采集       |
 | 0x06    | LTU     | Lever Telegraph Unit    | `dpu_ltu/`      | 手柄车钟（驾驶台）             |
 | 0x07    | LTU2    | LTU Redundant / Wing    | `dpu_ltu/`      | 翼台车钟（冗余）                |
-| 0x08    | PBT     | Pushbutton Telegraph    | `dpu_ecr/`      | 集控室按钮车钟                 |
-| 0x09    | MPP     | Multi-Purpose Panel     | `dpu_local/`    | 机旁多功能面板                 |
+| 0x08    | PBT     | Pushbutton Telegraph    | 独立 I/O/预留   | 集控室按钮车钟 I/O             |
+| 0x09    | MPP     | Multi-Purpose Panel     | `dpu_ecr/`      | 集控室 CMU/MPP 操作站          |
 | 0x0A    | ACP     | AutoChief Control Panel | `dpu_bridge/`   | 驾驶台控制面板（系统核心）     |
 | 0x0B    | BWU     | Bridge Wing Unit        | (扩展)          | 翼台单元（可选）                |
+| 0x0C    | LCP     | Local Control Panel     | `dpu_local/`    | 机旁操作面板（最高优先级）     |
 
-> 枚举定义见 [`common/can_protocol.h`](file:///f:/Temp/boatLight/acc20/acc20_system/common/can_protocol.h#L24-L37) 中的 `DpuNodeId`。
+> 节点与现场部署基线见 `Filedocument/ACC20节点编号与现场物理部署规划.md`。当前代码中的枚举定义尚需按该基线同步。
 
 ### 1.3 总线通信与协议 (CAN 2.0B)
 
@@ -144,13 +145,13 @@ acc20_system/
 │           ├── acp_limiter_page.h/cpp   # 限制器页面
 │           └── acp_misc_page.h/cpp      # 杂项页面
 │
-├── dpu_ecr/                             # 集控室 DPU (NODE_PBT, 0x08) — GUI
+├── dpu_ecr/                             # 集控室 DPU (NODE_MPP, 0x09) — GUI
 │   ├── main.cpp
 │   ├── mainwindow.h / .cpp
 │   ├── ecr_config.ini
 │   └── src/
 │       ├── core/
-│       │   ├── ecr_controller.h/cpp     # 集控室控制器 (PBT/MPP 合并)
+│       │   ├── ecr_controller.h/cpp     # 集控室 CMU/MPP 控制器
 │       │   ├── engine_data.h/cpp        # 本节点数据模型
 │       │   └── control_position.h/cpp   # 控制权管理
 │       ├── config/ecr_config.h/cpp
@@ -159,7 +160,7 @@ acc20_system/
 │           ├── ecr_engine_page.h/cpp
 │           └── ecr_alarm_page.h/cpp
 │
-├── dpu_local/                           # 机旁 DPU (NODE_MPP, 0x09) — GUI
+├── dpu_local/                           # 机旁 DPU (NODE_LCP, 0x0C) — GUI
 │   ├── main.cpp
 │   ├── mainwindow.h / .cpp
 │   ├── local_config.ini
@@ -516,9 +517,11 @@ BridgeController (QObject, 继承 DpuBase)
 
 ## 5. 集控室 DPU (dpu_ecr/)
 
-> **节点 ID**：`NODE_PBT` (0x08) + `NODE_MPP` (0x09) 合并实现
+> **节点 ID**：`NODE_MPP` (0x09)
 >
-> **定位**：集控室操作员界面 + 机旁多功能面板的服务器端。
+> **定位**：集控室 CMU/MPP 操作员界面和按钮车钟逻辑。
+>
+> **PBT 边界**：独立 PBT I/O 节点使用 `NODE_PBT` (0x08)；PBT 与本程序组合部署时，`dpu_ecr` 的主动 CAN 报文仍统一使用 0x09。
 
 ### 5.1 EcrController
 
@@ -537,9 +540,9 @@ BridgeController (QObject, 继承 DpuBase)
 
 ## 6. 机旁 DPU (dpu_local/)
 
-> **节点 ID**：`NODE_MPP` (0x09)
+> **节点 ID**：`NODE_LCP` (0x0C)
 >
-> **定位**：机旁控制，**最高优先级**，可无条件强制夺取控制权。
+> **定位**：LCP 机旁控制，**最高优先级**，可无条件强制取得控制权。LCP 负责人机操作和命令发送，MEI (`0x05`) 负责主机 I/O 与执行。
 
 ### 6.1 LocalController
 
@@ -969,27 +972,13 @@ ESU SafetySensor 采样 → SafetyLogic.checkParameter()
 ### 14.3 构建流程 (WSL 示例)
 
 ```bash
-# 切换到 WSL 原生工具链
-source ~/toolchain-switch.sh
-wsl-toolchain
+# 在 acc20_system 根目录统一构建公共库、全部 DPU 和测试
+./build_wsl.sh
 
-# 编译驾驶台 DPU
-cd dpu_bridge && mkdir -p build && cd build
-/usr/lib/qt5/bin/qmake ../dpu_bridge.pro
-make -j$(nproc)
-./DpuBridge
-
-# 编译车钟 DPU (无 GUI)
-cd ../../dpu_ltu && mkdir -p build && cd build
-/usr/lib/qt5/bin/qmake ../dpu_ltu.pro
-make -j$(nproc)
-./DpuLtu
-
-# 编译系统测试
-cd ../../system_test && mkdir -p build && cd build
-/usr/lib/qt5/bin/qmake ../system_test.pro
-make -j$(nproc)
-./SystemTest
+# 运行驾驶台、车钟或系统测试
+./Wsl_build/dpu_bridge/DpuBridge
+./Wsl_build/dpu_ltu/DpuLtu
+cd system_test && ../Wsl_build/system_test/SystemTest
 ```
 
 ### 14.4 ARM 交叉编译
@@ -998,7 +987,7 @@ make -j$(nproc)
 source ~/toolchain-switch.sh
 arm-toolchain
 cd dpu_bridge && mkdir -p arm_build && cd arm_build
-$QMAKE ../dpu_bridge.pro
+"${QMAKE:?请先执行 arm-toolchain}" ../dpu_bridge.pro
 make -j$(nproc)
 # 产物 → 拷贝到 ARM 板上 /opt/acc20/bin
 ```

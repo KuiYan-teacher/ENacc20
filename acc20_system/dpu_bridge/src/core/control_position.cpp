@@ -128,8 +128,6 @@ bool ControlPositionManager::canTransferTo(ControlPosition target) const
 
 bool ControlPositionManager::needsConfirmation(ControlPosition from, ControlPosition to) const
 {
-    // 低优先级向高优先级切换需要确认
-    // 高优先级向低优先级切换不需要确认
     return priority(to) > priority(from);
 }
 

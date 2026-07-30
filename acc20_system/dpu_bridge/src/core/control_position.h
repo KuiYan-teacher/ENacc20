@@ -73,6 +73,10 @@ public:
         return 0;
     }
 
+    /// 检查是否需要确认才能切换
+    /// 根据《操作位控制权.md》规则判断
+    bool needsConfirmation(ControlPosition from, ControlPosition to) const;
+
 signals:
     /// 控制权切换完成
     void controlChanged(ControlPosition previous, ControlPosition current);
@@ -100,9 +104,6 @@ private:
     /// 高优先级可以无条件切换到低优先级
     /// 低优先级向高优先级切换需要确认
     bool canTransferTo(ControlPosition target) const;
-
-    /// 检查是否需要确认才能切换
-    bool needsConfirmation(ControlPosition from, ControlPosition to) const;
 
     ControlPosition m_currentPos;
     ControlPosition m_requestedPos;

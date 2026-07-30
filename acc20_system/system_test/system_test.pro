@@ -9,6 +9,10 @@
 # Qt5 核心模块
 QT       += core testlib
 
+unix:!macx {
+    QT += serialbus
+}
+
 CONFIG   += c++17 console
 CONFIG   -= app_bundle
 
@@ -53,7 +57,10 @@ INCLUDEPATH += \
     $$PWD \
     $$PWD/src \
     $$PWD/tests \
-    $$PWD/../../common
+    $$PWD/../common
+
+ACC20_COMMON_DIR = $$clean_path($$PWD/../common)
+include($$ACC20_COMMON_DIR/acc20_common_link.pri)
 
 # ============================================================
 # 平台特定配置

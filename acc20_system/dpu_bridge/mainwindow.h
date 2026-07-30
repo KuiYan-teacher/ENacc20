@@ -36,6 +36,13 @@ public:
     explicit MainWindow(BridgeController *controller, QWidget *parent = nullptr);
     ~MainWindow();
 
+public slots:
+    // 控制权请求确认（外部连接）
+    void onTransferRequested(int from, int to);
+
+    // 转换开关状态更新
+    void onSwitchStatesChanged(int local, int ecr);
+
 private slots:
     // 后端 -> UI 更新
     void onRpmChanged(int current, int setpoint);
@@ -71,6 +78,14 @@ private slots:
     void onMenuButtonClicked(int pageIndex);
     void onReturnHomeClicked();
 
+    // 控制权请求确认
+    void onConfirmTransferClicked();
+    void onRejectTransferClicked();
+    void onTransferCountdownTick();
+    void onTransferFlashTick();
+    void resetTransferButtonsStyle();
+    void hideTransferRequest();
+
 private:
     void setupUi();
     void buildLeftPanel(QHBoxLayout *mainLayout);
@@ -83,6 +98,7 @@ private:
     void updateControlButtons();
     void updateAuxButtons();
     void updateLeverControl();
+    void updateSwitchDisplay();
 
     BridgeController *m_controller;
     EngineDataModel *m_dataModel;
@@ -139,6 +155,23 @@ private:
 
     // ===================== 状态栏闪烁 =====================
     QTimer *m_statusFlashTimer;
+
+    // ===================== 转换开关状态显示 =====================
+    QLabel *m_lblLocalSwitch;
+    QLabel *m_lblEcrSwitch;
+    LocalSwitchPosition m_localSwitch;
+    EcrSwitchPosition m_ecrSwitch;
+
+    // ===================== 控制权请求确认 =====================
+    QWidget *m_transferRequestWidget;
+    QLabel *m_transferRequestLabel;
+    QPushButton *m_btnConfirmTransfer;
+    QPushButton *m_btnRejectTransfer;
+    QTimer *m_transferCountdownTimer;
+    QTimer *m_transferFlashTimer;
+    int m_transferCountdown;
+    ControlPosition m_pendingTransferFrom;
+    ControlPosition m_pendingTransferTo;
 };
 
 #endif // MAINWINDOW_H

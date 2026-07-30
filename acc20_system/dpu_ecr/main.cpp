@@ -4,9 +4,8 @@
 #include "src/core/ecr_controller.h"
 #include "src/config/ecr_config.h"
 
-#ifndef ACC20_NO_CAN_HARDWARE
 #include "../common/can_interface.h"
-#endif
+#include "../common/config_path.h"
 
 int main(int argc, char *argv[])
 {
@@ -19,16 +18,18 @@ int main(int argc, char *argv[])
     app.setFont(QFont("Arial", 8));
 
     EcrController controller;
-    if (!controller.initialize("../ecr_config.ini")) {
+    const QString configPath =
+        ConfigPath::resolve(QStringLiteral("ecr_config.ini"), app.arguments());
+    if (!controller.initialize(configPath)) {
         qCritical("Failed to initialize ECR controller");
         return -1;
     }
 
-#ifndef ACC20_NO_CAN_HARDWARE
     CanInterface *canIf = new CanInterface(NODE_MPP, &controller);
     bool canOk = canIf->initialize(controller.config()->can0Interface(),
                                    controller.config()->can1Interface(),
                                    controller.config()->canBaudRate());
+    controller.setCanInterface(canIf);
     if (!canOk) {
         qWarning("[DpuEcr] CAN interface initialization failed");
     } else {
@@ -38,9 +39,6 @@ int main(int argc, char *argv[])
     }
 
     QObject::connect(canIf, &CanInterface::frameReceived, &controller, &EcrController::handleCanFrame);
-    QObject::connect(&controller, &EcrController::sendCanFrame,
-                     canIf, static_cast<void (CanInterface::*)(const CanFrame&)>(&CanInterface::sendFrame));
-#endif
 
     MainWindow mainWindow(&controller);
     mainWindow.show();

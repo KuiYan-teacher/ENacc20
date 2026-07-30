@@ -1,9 +1,8 @@
 #ifndef LOCAL_CONTROLLER_H
 #define LOCAL_CONTROLLER_H
 
-#include <QObject>
-#include <QTimer>
 #include <QVector>
+#include "dpu_base.h"
 #include "enums.h"
 
 #ifdef ACC20_NO_CAN_HARDWARE
@@ -16,10 +15,10 @@ class EngineDataModel;
 class LocalConfig;
 
 /// 机旁DPU控制器
-/// 对标 Kongsberg ACC20 系统的 MEI (Main Engine Interface) 节点机旁控制功能
-/// 节点ID: NODE_MEI(0x05)
+/// 对标 Kongsberg ACC20 系统的 LCP (Local Control Panel) 节点
+/// 节点ID: NODE_LCP(0x0C)
 /// 特点: 具有最高控制优先级，可强制取得控制权，直接控制主机起动/停车/换向
-class LocalController : public QObject {
+class LocalController : public DpuBase {
     Q_OBJECT
 
 public:
@@ -27,7 +26,11 @@ public:
     ~LocalController();
 
     /// 初始化系统
-    bool initialize(const QString &configPath = "local_config.ini");
+    bool initialize() override;
+    bool initialize(const QString &configPath);
+
+    /// DpuBase CAN 帧入口
+    void processCanFrame(const CanFrame &frame) override;
 
     /// 获取各子系统
     EngineDataModel *dataModel() const { return m_dataModel; }
@@ -42,6 +45,9 @@ public:
 
     /// 交出控制权到驾驶台
     void yieldControlToBridge();
+
+    /// 交出控制权（根据ECR开关决定目标位置）
+    void yieldControl();
 
     // ===================== 转换开关操作 =====================
     /// 设置机旁转换开关位置 (Local/Remote)
@@ -108,9 +114,6 @@ signals:
     /// 紧急停车复位
     void emergencyStopReset();
 
-    /// 发送CAN帧（连接到CanInterface::sendFrame）
-    void sendCanFrame(const CanFrame &frame);
-
 public slots:
     /// 外部 CAN 帧处理入口（连接 CanInterface::frameReceived）
     void handleCanFrame(const CanFrame &frame);
@@ -126,15 +129,14 @@ private:
 
     void processCanMessage(quint32 id, const QByteArray &data);
     void sendCanMessage(CanFunctionType func, DpuNodeId dst, const QByteArray &data);
+    void sendEngineCommand(EngineCommandType command, int targetRpm = 0,
+                           uint8_t targetDirection = 0,
+                           DpuNodeId dst = NODE_MEI);
     void sendTransferResponse(ControlPosition from, ControlPosition to, int responseType);
 
     // 子系统
     EngineDataModel *m_dataModel;
     LocalConfig *m_config;
-
-    // 定时器
-    QTimer *m_dataRefreshTimer;
-    QTimer *m_heartbeatTimer;
 
     // 当前控制状态
     bool m_inLocalControl;

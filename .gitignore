@@ -8,12 +8,18 @@ arm_build/
 moc_*.cpp
 Makefile
 
-# 大文件和文档
+# 大文件和参考文档
 *.pdf
 *.zip
 *.docx
-Filedocument/
+Filedocument/*
 ~$*
+
+# ACC20 自有设计基线需要纳入版本管理
+!Filedocument/ACC20分布式主机遥控系统技术设计文档_生成版.docx
+!Filedocument/ACC20分布式主机遥控系统技术设计.pptx
+!Filedocument/ACC20节点编号与现场物理部署规划.md
+!Filedocument/操作位控制权.md
 
 # IDE
 .vscode/

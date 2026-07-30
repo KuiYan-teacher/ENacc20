@@ -4,9 +4,8 @@
 #include "src/core/local_controller.h"
 #include "src/config/local_config.h"
 
-#ifndef ACC20_NO_CAN_HARDWARE
 #include "../common/can_interface.h"
-#endif
+#include "../common/config_path.h"
 
 int main(int argc, char *argv[])
 {
@@ -19,16 +18,18 @@ int main(int argc, char *argv[])
     app.setFont(QFont("Arial", 8));
 
     LocalController controller;
-    if (!controller.initialize("../local_config.ini")) {
+    const QString configPath =
+        ConfigPath::resolve(QStringLiteral("local_config.ini"), app.arguments());
+    if (!controller.initialize(configPath)) {
         qCritical("Failed to initialize Local controller");
         return -1;
     }
 
-#ifndef ACC20_NO_CAN_HARDWARE
-    CanInterface *canIf = new CanInterface(NODE_MEI, &controller);
+    CanInterface *canIf = new CanInterface(NODE_LCP, &controller);
     bool canOk = canIf->initialize(controller.config()->can0Interface(),
                                    controller.config()->can1Interface(),
                                    controller.config()->canBaudRate());
+    controller.setCanInterface(canIf);
     if (!canOk) {
         qWarning("[DpuLocal] CAN interface initialization failed");
     } else {
@@ -38,9 +39,9 @@ int main(int argc, char *argv[])
     }
 
     QObject::connect(canIf, &CanInterface::frameReceived, &controller, &LocalController::handleCanFrame);
-    QObject::connect(&controller, &LocalController::sendCanFrame,
-                     canIf, static_cast<void (CanInterface::*)(const CanFrame&)>(&CanInterface::sendFrame));
-#endif
+    if (controller.localSwitchPosition() == LOCAL_SWITCH_LOCAL) {
+        controller.forceTakeControl();
+    }
 
     MainWindow mainWindow(&controller);
     mainWindow.show();

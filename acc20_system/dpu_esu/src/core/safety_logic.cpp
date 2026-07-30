@@ -190,6 +190,15 @@ void SafetyLogic::cancelShutDown()
     }
 }
 
+void SafetyLogic::triggerEmergencyShutDown()
+{
+    if (!m_shutDownActive) {
+        m_shutDownActive = true;
+        qCritical() << "[SafetyLogic] 紧急停车已触发";
+    }
+    emit shutDownCommand(true);
+}
+
 void SafetyLogic::cancelAlarm(SafetyParamId paramId)
 {
     auto it = m_alarms.find(paramId);

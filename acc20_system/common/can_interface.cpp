@@ -23,9 +23,7 @@ CanInterface::CanInterface(DpuNodeId localNodeId, QObject *parent)
     , m_can0Healthy(false)
     , m_can1Healthy(false)
     , m_activeChannel(-1)
-    , m_heartbeatSeq(0)
-    , m_lastFrameId(0)
-    , m_lastFrameTime(0)
+    , m_baudRate(250000)
 {
     connect(m_heartbeatTimer, &QTimer::timeout,
             this, &CanInterface::onHeartbeatTick);
@@ -57,7 +55,15 @@ bool CanInterface::initialize(const QString &can0Name,
              << "本节点:" << dpuNodeName(m_localNodeId)
              << "波特率:" << baudRate;
 
-    Q_UNUSED(baudRate)
+    if (can0Name.isEmpty() || can1Name.isEmpty() || can0Name == can1Name) {
+        emit canError(QStringLiteral("CAN-A/CAN-B 接口必须非空且互不相同"));
+        return false;
+    }
+    if (baudRate != 250000) {
+        emit canError(QStringLiteral("ACC20 CAN 波特率必须为 250000 bps"));
+        return false;
+    }
+    m_baudRate = baudRate;
 
 #ifndef ACC20_NO_CAN_HARDWARE
     // 创建 CAN 设备 (使用 socketcan 后端)
@@ -99,6 +105,7 @@ bool CanInterface::initialize(const QString &can0Name,
              << "CAN1=" << m_can1Healthy
              << "活动通道=" << m_activeChannel;
 
+    startHeartbeat();
     return isConnected();
 }
 
@@ -115,7 +122,7 @@ bool CanInterface::connectCanDevice(const QString &interfaceName, int channel)
 
     // 设置波特率 250Kbps (AC C20 标准值)
     // 注意: WSL vcan 可能不支持波特率设置，此处记录警告但继续尝试连接
-    device->setConfigurationParameter(QCanBusDevice::BitRateKey, 250000);
+    device->setConfigurationParameter(QCanBusDevice::BitRateKey, m_baudRate);
     qWarning() << "[CAN]" << interfaceName << "尝试设置波特率 (忽略结果)";
 
     if (!device->connectDevice()) {
@@ -145,6 +152,10 @@ bool CanInterface::connectCanDevice(const QString &interfaceName, int channel)
 
 void CanInterface::sendFrame(const CanFrame &frame)
 {
+    if (!validateFrame(frame)) {
+        emit canError(QStringLiteral("拒绝发送非法 CAN 帧"));
+        return;
+    }
     writeToChannel(0, frame);
     writeToChannel(1, frame);
 }
@@ -165,19 +176,16 @@ void CanInterface::writeToChannel(int channel, const CanFrame &frame)
 {
     // 检查通道健康状态
     bool healthy = (channel == 0) ? m_can0Healthy : m_can1Healthy;
+    if (!healthy) {
+        qWarning() << "[CAN] CH" << channel << "TX: channel not healthy, skipping";
+        return;
+    }
 
 #ifndef ACC20_NO_CAN_HARDWARE
     QCanBusDevice *device = (channel == 0) ? m_can0 : m_can1;
 
     if (!device) {
         qWarning() << "[CAN] CH" << channel << "TX: device is null";
-        return;
-    }
-
-    // vcan 设备可能状态不是 ConnectedState，但仍然可以发送
-    // 只要设备存在且 healthy，就尝试发送
-    if (!healthy) {
-        qWarning() << "[CAN] CH" << channel << "TX: channel not healthy, skipping";
         return;
     }
 
@@ -206,44 +214,78 @@ void CanInterface::writeToChannel(int channel, const CanFrame &frame)
 
 void CanInterface::processIncomingFrame(const CanFrame &frame, int channel)
 {
-    // 帧去重: 如果在 FRAME_DEDUP_MS 内收到相同 ID 的帧, 忽略
-    int64_t now = QDateTime::currentMSecsSinceEpoch();
-    if (frame.id == m_lastFrameId && (now - m_lastFrameTime) < FRAME_DEDUP_MS) {
-        return;  // 重复帧, 跳过
+    if (channel != 0 && channel != 1) {
+        emit canError(QStringLiteral("收到非法 CAN 通道号"));
+        return;
     }
-    m_lastFrameId = frame.id;
-    m_lastFrameTime = now;
-
-    // 更新通道接收时间
-    if (channel == 0) {
-        m_can0LastRecv.start();
-        if (!m_can0Healthy) {
-            m_can0Healthy = true;
-            emit canStatusChanged(0, 1);
-        }
-    } else {
-        m_can1LastRecv.start();
-        if (!m_can1Healthy) {
-            m_can1Healthy = true;
-            emit canStatusChanged(1, 1);
-        }
-    }
-
-    // 冗余去重: 如果当前使用 CAN0 且 CAN0 正常, 忽略 CAN1 的帧
-    if (channel == 1 && m_activeChannel == 0 && m_can0Healthy) {
+    if (!validateFrame(frame)) {
+        emit canError(QStringLiteral("丢弃非法 CAN 帧"));
         return;
     }
 
-    // 转发有效帧
+    const int64_t now = QDateTime::currentMSecsSinceEpoch();
+
+    // 先更新实际收到该帧的物理通道健康状态。
+    if (channel == 0) {
+        m_can0LastRecv.restart();
+        if (!m_can0Healthy) {
+            m_can0Healthy = true;
+            emit canStatusChanged(0, 1);
+            switchToChannel(0);
+        }
+    } else {
+        m_can1LastRecv.restart();
+        if (!m_can1Healthy) {
+            m_can1Healthy = true;
+            emit canStatusChanged(1, 1);
+            if (m_activeChannel < 0) {
+                switchToChannel(1);
+            }
+        }
+    }
+
+    // 更新远端节点心跳。报文内 nodeId 必须与 CAN ID 源节点一致。
+    if (frame.funcType() == CAN_FUNC_HEARTBEAT) {
+        CanMsgHeartbeat heartbeat{};
+        if (!frame.decode(heartbeat) ||
+            heartbeat.nodeId != static_cast<uint8_t>(frame.sourceNode())) {
+            emit canError(QStringLiteral("心跳载荷节点号与 CAN ID 不一致"));
+            return;
+        }
+        const DpuNodeId nodeId = frame.sourceNode();
+        m_nodeLastHeartbeat[nodeId] = now;
+        if (!m_nodeOnline.value(nodeId, false)) {
+            m_nodeOnline[nodeId] = true;
+            emit nodeOnlineChanged(nodeId, true);
+        }
+    }
+
+    // CAN-A/CAN-B 同一帧在 5 ms 内只交付一次。有效载荷不同不算重复。
+    for (auto it = m_recentFrames.begin(); it != m_recentFrames.end();) {
+        if (now - it.value().timestampMs >= FRAME_DEDUP_MS) {
+            it = m_recentFrames.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    const QByteArray key = dedupKey(frame);
+    const auto existing = m_recentFrames.constFind(key);
+    if (existing != m_recentFrames.constEnd() &&
+        existing.value().channel != channel &&
+        now - existing.value().timestampMs < FRAME_DEDUP_MS) {
+        return;
+    }
+    m_recentFrames.insert(key, RecentFrame{now, channel});
+
     emit frameReceived(frame);
 }
 
 void CanInterface::startHeartbeat()
 {
     if (!m_heartbeatTimer->isActive()) {
-        m_heartbeatSeq = 0;
         m_heartbeatTimer->start(HEARTBEAT_INTERVAL_MS);
-        qDebug() << "[CAN] 心跳已启动, 间隔" << HEARTBEAT_INTERVAL_MS << "ms";
+        qDebug() << "[CAN] 通信健康监视已启动, 间隔"
+                 << HEARTBEAT_INTERVAL_MS << "ms";
     }
 }
 
@@ -265,6 +307,23 @@ bool CanInterface::isRedundantHealthy() const
     return m_can0Healthy && m_can1Healthy;
 }
 
+bool CanInterface::isChannelHealthy(int channel) const
+{
+    return channel == 0 ? m_can0Healthy
+         : channel == 1 ? m_can1Healthy
+                        : false;
+}
+
+CanBusState CanInterface::channelState(int channel) const
+{
+    return isChannelHealthy(channel) ? CAN_BUS_ACTIVE : CAN_BUS_FAULT;
+}
+
+bool CanInterface::isNodeOnline(DpuNodeId nodeId) const
+{
+    return m_nodeOnline.value(nodeId, false);
+}
+
 int CanInterface::activeChannel() const
 {
     return m_activeChannel;
@@ -281,26 +340,7 @@ void CanInterface::switchToChannel(int channel)
 
 void CanInterface::onHeartbeatTick()
 {
-    // ---- 发送本节点心跳 ----
-    CanMsgHeartbeat hb;
-    std::memset(&hb, 0, sizeof(hb));
-    hb.nodeId = static_cast<uint8_t>(m_localNodeId);
-    hb.canAStatus = m_can0Healthy ? static_cast<uint8_t>(CAN_BUS_ACTIVE)
-                                   : static_cast<uint8_t>(CAN_BUS_FAULT);
-    hb.canBStatus = m_can1Healthy ? static_cast<uint8_t>(CAN_BUS_ACTIVE)
-                                   : static_cast<uint8_t>(CAN_BUS_FAULT);
-    hb.uptime = m_heartbeatSeq;
-
-    CanFrame frame;
-    frame.from(hb);
-    frame.id = CanFrame::makeCanId(CAN_FUNC_HEARTBEAT, m_localNodeId,
-                                    NODE_BROADCAST);
-    sendFrame(frame);
-
-    // 序号循环递增 (0~25, 约2.5秒一个周期)
-    m_heartbeatSeq = (m_heartbeatSeq + 1) % 26;
-
-    // ---- 心跳超时检测 ----
+    // 物理通道与远端节点健康监视；心跳发送由 DpuBase 负责。
     if (m_can0Healthy && m_can0LastRecv.elapsed() > HEARTBEAT_TIMEOUT_MS) {
         qWarning() << "[CAN] CAN0 心跳超时!";
         m_can0Healthy = false;
@@ -318,7 +358,55 @@ void CanInterface::onHeartbeatTick()
         qWarning() << "[CAN] CAN1 心跳超时!";
         m_can1Healthy = false;
         emit canStatusChanged(1, 0);
+        if (m_activeChannel == 1) {
+            switchToChannel(m_can0Healthy ? 0 : -1);
+        }
     }
+
+    const int64_t now = QDateTime::currentMSecsSinceEpoch();
+    for (auto it = m_nodeLastHeartbeat.constBegin();
+         it != m_nodeLastHeartbeat.constEnd(); ++it) {
+        if (m_nodeOnline.value(it.key(), false) &&
+            now - it.value() > HEARTBEAT_TIMEOUT_MS) {
+            m_nodeOnline[it.key()] = false;
+            emit nodeOnlineChanged(it.key(), false);
+        }
+    }
+}
+
+bool CanInterface::validateFrame(const CanFrame &frame) const
+{
+    if (frame.id > 0x1FFFFFFFU || frame.dlc > 8) {
+        return false;
+    }
+    if (!isKnownDpuNode(frame.sourceNode(), false) ||
+        !isKnownDpuNode(frame.targetNode(), true)) {
+        return false;
+    }
+    switch (frame.funcType()) {
+    case CAN_FUNC_RPM_DATA:
+    case CAN_FUNC_PRESSURE_DATA:
+    case CAN_FUNC_FUEL_DATA:
+    case CAN_FUNC_STATUS_DATA:
+    case CAN_FUNC_ALARM_DATA:
+    case CAN_FUNC_COMMAND:
+    case CAN_FUNC_HEARTBEAT:
+    case CAN_FUNC_TRANSFER_REQ:
+    case CAN_FUNC_TELEGRAPH:
+    case CAN_FUNC_ENGINE_CMD:
+        return true;
+    }
+    return false;
+}
+
+QByteArray CanInterface::dedupKey(const CanFrame &frame) const
+{
+    QByteArray key;
+    key.reserve(5 + frame.dlc);
+    key.append(reinterpret_cast<const char *>(&frame.id), sizeof(frame.id));
+    key.append(static_cast<char>(frame.dlc));
+    key.append(reinterpret_cast<const char *>(frame.data), frame.dlc);
+    return key;
 }
 
 #ifndef ACC20_NO_CAN_HARDWARE
@@ -328,6 +416,12 @@ void CanInterface::onCan0FramesReceived()
     if (!m_can0) return;
     while (m_can0->framesAvailable()) {
         QCanBusFrame qFrame = m_can0->readFrame();
+        if (qFrame.frameType() != QCanBusFrame::DataFrame ||
+            !qFrame.hasExtendedFrameFormat() ||
+            qFrame.payload().size() > 8) {
+            emit canError(QStringLiteral("CAN0 收到非扩展数据帧或非法 DLC"));
+            continue;
+        }
         CanFrame frame;
         frame.id = qFrame.frameId();
         QByteArray payload = qFrame.payload();
@@ -343,6 +437,12 @@ void CanInterface::onCan1FramesReceived()
     if (!m_can1) return;
     while (m_can1->framesAvailable()) {
         QCanBusFrame qFrame = m_can1->readFrame();
+        if (qFrame.frameType() != QCanBusFrame::DataFrame ||
+            !qFrame.hasExtendedFrameFormat() ||
+            qFrame.payload().size() > 8) {
+            emit canError(QStringLiteral("CAN1 收到非扩展数据帧或非法 DLC"));
+            continue;
+        }
         CanFrame frame;
         frame.id = qFrame.frameId();
         QByteArray payload = qFrame.payload();

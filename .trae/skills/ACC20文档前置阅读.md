@@ -8,16 +8,23 @@ version: 1.0.0
 ## 核心规则
 
 ### 1. 前置操作（强制执行）
+
 每次收到用户请求后，**必须首先**执行以下文档读取操作：
 
-**核心文档（优先级最高）：**
+**核心文档（必须读取）：**
 - `F:/Temp/boatLight/acc20/ACC20分布式主机遥控系统技术设计文档_生成版.docx`
 
-**参考文档（辅助参考）：**
+**参考文档（按需读取）：**
 - `F:/Temp/boatLight/acc20/Filedocument/aa-0381a-acc20手册.pdf`
 - `F:/Temp/boatLight/acc20/Filedocument/主机遥控(OCR).docx`
 - `F:/Temp/boatLight/acc20/Filedocument/ACC20分布式主机遥控系统技术设计文档.md`
 - `F:/Temp/boatLight/acc20/Filedocument/主机遥控系统项目分析与实施指南.docx`
+
+**读取步骤：**
+1. 使用 `Read` 工具读取核心文档
+2. 根据用户问题类型，选择读取相关参考文档
+3. 分析文档内容，提取与问题相关的信息
+4. 基于文档内容进行回答
 
 ### 2. 回答约束
 - 所有技术回答必须基于上述文档内容

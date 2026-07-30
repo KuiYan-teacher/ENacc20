@@ -27,10 +27,6 @@ SOURCES += \
     src/io/safety_sensor.cpp \
     src/config/esu_config.cpp
 
-unix:!macx {
-    SOURCES += ../../common/can_interface.cpp
-}
-
 # ============================================================
 # 头文件
 # ============================================================
@@ -51,18 +47,8 @@ INCLUDEPATH += \
     $$PWD/src/config \
     $$PWD/../common
 
-# include common implementation sources so DpuBase/CanInterface are linked
-SOURCES += \
-    ../common/can_protocol.cpp \
-    ../common/dpu_base.cpp \
-    ../common/app_config.cpp
-
-# common headers for moc/compile
-HEADERS += \
-    ../common/can_interface.h \
-    ../common/dpu_base.h \
-    ../common/app_config.h \
-    ../common/can_protocol.h
+ACC20_COMMON_DIR = $$clean_path($$PWD/../common)
+include($$ACC20_COMMON_DIR/acc20_common_link.pri)
 
 # ============================================================
 # 平台特定配置

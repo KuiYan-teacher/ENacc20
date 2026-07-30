@@ -89,6 +89,12 @@ void DpuBase::sendCanFrame(const CanFrame &frame)
 void DpuBase::startHeartbeat(int intervalMs)
 {
     if (!m_heartbeatTimer->isActive()) {
+        if (intervalMs != 100) {
+            qWarning() << "[" << m_nodeName
+                       << "] 心跳周期按系统设计固定为 100 ms，忽略配置值"
+                       << intervalMs;
+            intervalMs = 100;
+        }
         m_heartbeatCounter = 0;
         m_heartbeatTimer->start(intervalMs);
         qDebug() << "[" << m_nodeName << "] 心跳已启动, 间隔"
@@ -109,8 +115,10 @@ void DpuBase::sendStatus()
     CanMsgStatus statusMsg;
     std::memset(&statusMsg, 0, sizeof(statusMsg));
     statusMsg.nodeState = static_cast<uint8_t>(m_nodeState);
-    statusMsg.canAState = static_cast<uint8_t>(CAN_BUS_ACTIVE);
-    statusMsg.canBState = static_cast<uint8_t>(CAN_BUS_ACTIVE);
+    statusMsg.canAState = static_cast<uint8_t>(
+        m_canInterface ? m_canInterface->channelState(0) : CAN_BUS_OFFLINE);
+    statusMsg.canBState = static_cast<uint8_t>(
+        m_canInterface ? m_canInterface->channelState(1) : CAN_BUS_OFFLINE);
     statusMsg.firmwareMajor = m_fwMajor;
     statusMsg.firmwareMinor = m_fwMinor;
 
@@ -127,8 +135,10 @@ void DpuBase::onHeartbeatTick()
     CanMsgHeartbeat hb;
     std::memset(&hb, 0, sizeof(hb));
     hb.nodeId = static_cast<uint8_t>(m_nodeId);
-    hb.canAStatus = static_cast<uint8_t>(CAN_BUS_ACTIVE);
-    hb.canBStatus = static_cast<uint8_t>(CAN_BUS_ACTIVE);
+    hb.canAStatus = static_cast<uint8_t>(
+        m_canInterface ? m_canInterface->channelState(0) : CAN_BUS_OFFLINE);
+    hb.canBStatus = static_cast<uint8_t>(
+        m_canInterface ? m_canInterface->channelState(1) : CAN_BUS_OFFLINE);
     hb.uptime = m_heartbeatCounter;
 
     CanFrame frame;

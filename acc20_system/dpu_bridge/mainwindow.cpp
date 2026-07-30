@@ -35,6 +35,11 @@ MainWindow::MainWindow(BridgeController *controller, QWidget *parent)
     , m_buzzerActive(false)
     , m_currentMenuPage(0)
     , m_isHomePage(true)
+    , m_transferCountdown(5)
+    , m_pendingTransferFrom(CONTROL_BRIDGE)
+    , m_pendingTransferTo(CONTROL_BRIDGE)
+    , m_localSwitch(LOCAL_SWITCH_REMOTE)
+    , m_ecrSwitch(ECR_SWITCH_BRIDGE)
 {
     // 创建子模块
     m_printer = new PrinterProtocol(this);
@@ -49,6 +54,7 @@ MainWindow::MainWindow(BridgeController *controller, QWidget *parent)
     updateControlButtons();
     updateAuxButtons();
     updateLeverControl();
+    updateSwitchDisplay();
 }
 
 MainWindow::~MainWindow() {}
@@ -106,8 +112,10 @@ void MainWindow::buildScreenArea(QVBoxLayout *leftLayout)
     m_lblBridge = new QLabel(tr("Bridge"));
     m_lblEngReady = new QLabel(tr("Eng Ready"));
     m_lblSysReady = new QLabel(tr("System Ready"));
+    m_lblLocalSwitch = new QLabel(tr("Local: Remote"));
+    m_lblEcrSwitch = new QLabel(tr("ECR: BR"));
 
-    QList<QLabel*> statusLabels = {m_lblAtSea, m_lblBridge, m_lblEngReady, m_lblSysReady};
+    QList<QLabel*> statusLabels = {m_lblAtSea, m_lblBridge, m_lblEngReady, m_lblSysReady, m_lblLocalSwitch, m_lblEcrSwitch};
     for (auto *lbl : statusLabels) {
         lbl->setStyleSheet(
             "background-color: #aeb5b9; color: black;"
@@ -175,6 +183,60 @@ void MainWindow::buildScreenArea(QVBoxLayout *leftLayout)
     alarmBar->addStretch();
     alarmBar->addWidget(m_lblBuzzerIndicator);
     screenLayout->addLayout(alarmBar);
+
+    // 控制权请求确认区域（初始隐藏）
+    m_transferRequestWidget = new QWidget();
+    m_transferRequestWidget->setStyleSheet(
+        "background-color: #ff5722; border: 3px solid #bf360c; border-radius: 10px;"
+        "padding: 8px;");
+    QVBoxLayout *transferLayout = new QVBoxLayout(m_transferRequestWidget);
+    transferLayout->setContentsMargins(12, 10, 12, 10);
+    transferLayout->setSpacing(8);
+
+    QLabel *transferTitle = new QLabel(tr("⚠ Control Transfer Request"));
+    transferTitle->setStyleSheet("color: white; font-size: 14px; font-weight: bold;");
+    transferTitle->setAlignment(Qt::AlignCenter);
+    transferLayout->addWidget(transferTitle);
+
+    m_transferRequestLabel = new QLabel();
+    m_transferRequestLabel->setStyleSheet("color: white; font-size: 12px; font-weight: bold;");
+    m_transferRequestLabel->setAlignment(Qt::AlignCenter);
+    m_transferRequestLabel->setWordWrap(true);
+    transferLayout->addWidget(m_transferRequestLabel);
+
+    QHBoxLayout *transferBtnLayout = new QHBoxLayout();
+    transferBtnLayout->setSpacing(12);
+
+    m_btnConfirmTransfer = new QPushButton(tr("Confirm"));
+    m_btnConfirmTransfer->setMinimumSize(90, 38);
+    m_btnConfirmTransfer->setStyleSheet(
+        "QPushButton { background-color: #4CAF50; color: white; border: none; "
+        "border-radius: 6px; padding: 8px 20px; font-weight: bold; font-size: 12px; }"
+        "QPushButton:hover { background-color: #66BB6A; }"
+        "QPushButton:pressed { background-color: #388E3C; }");
+
+    m_btnRejectTransfer = new QPushButton(tr("Reject"));
+    m_btnRejectTransfer->setMinimumSize(90, 38);
+    m_btnRejectTransfer->setStyleSheet(
+        "QPushButton { background-color: #f44336; color: white; border: none; "
+        "border-radius: 6px; padding: 8px 20px; font-weight: bold; font-size: 12px; }"
+        "QPushButton:hover { background-color: #ef5350; }"
+        "QPushButton:pressed { background-color: #D32F2F; }");
+
+    transferBtnLayout->addWidget(m_btnConfirmTransfer);
+    transferBtnLayout->addWidget(m_btnRejectTransfer);
+    transferLayout->addLayout(transferBtnLayout);
+
+    m_transferRequestWidget->setVisible(false);
+    screenLayout->addWidget(m_transferRequestWidget);
+
+    // 控制权请求确认
+    m_transferCountdownTimer = new QTimer(this);
+    m_transferFlashTimer = new QTimer(this);
+    connect(m_btnConfirmTransfer, &QPushButton::clicked, this, &MainWindow::onConfirmTransferClicked);
+    connect(m_btnRejectTransfer, &QPushButton::clicked, this, &MainWindow::onRejectTransferClicked);
+    connect(m_transferCountdownTimer, &QTimer::timeout, this, &MainWindow::onTransferCountdownTick);
+    connect(m_transferFlashTimer, &QTimer::timeout, this, &MainWindow::onTransferFlashTick);
 
     // 底部菜单按钮
     QHBoxLayout *menuLayout = new QHBoxLayout();
@@ -480,6 +542,10 @@ void MainWindow::connectBackend()
             QString("background-color: %1; border:1px solid #555; border-radius:12px;")
             .arg(buzzToggle ? "#ff0" : "#333"));
     });
+
+    // 控制权请求确认
+    connect(m_controller, &BridgeController::transferRequested,
+            this, &MainWindow::onTransferRequested);
 }
 
 // ============================================================
@@ -763,6 +829,22 @@ void MainWindow::updateTopBarStatus()
     // 由 onSystemFlagsChanged 和 onControlPositionChanged 处理
 }
 
+void MainWindow::updateSwitchDisplay()
+{
+    m_lblLocalSwitch->setText(tr("Local: ") + (m_localSwitch == LOCAL_SWITCH_LOCAL ? tr("Local") : tr("Remote")));
+    m_lblEcrSwitch->setText(tr("ECR: ") + (m_ecrSwitch == ECR_SWITCH_ECR ? tr("ECR") : tr("BR")));
+
+    QString localColor = (m_localSwitch == LOCAL_SWITCH_LOCAL) ? "#FF9800" : "#4CAF50";
+    QString ecrColor = (m_ecrSwitch == ECR_SWITCH_ECR) ? "#FF9800" : "#4CAF50";
+
+    m_lblLocalSwitch->setStyleSheet(
+        QString("background-color: %1; color: white; border: 1px solid #111; padding: 6px;")
+        .arg(localColor));
+    m_lblEcrSwitch->setStyleSheet(
+        QString("background-color: %1; color: white; border: 1px solid #111; padding: 6px;")
+        .arg(ecrColor));
+}
+
 void MainWindow::updateControlButtons()
 {
     ControlPosition current = m_dataModel->currentControl();
@@ -819,4 +901,135 @@ void MainWindow::updateLeverControl()
     } else {
         m_ltuSlider->setToolTip(tr("Bridge control active"));
     }
+}
+
+// ============================================================
+// 控制权请求确认
+// ============================================================
+void MainWindow::onTransferRequested(int from, int to)
+{
+    m_pendingTransferFrom = static_cast<ControlPosition>(from);
+    m_pendingTransferTo = static_cast<ControlPosition>(to);
+    m_transferCountdown = 5;
+
+    QString fromName;
+    switch (static_cast<ControlPosition>(from)) {
+    case CONTROL_BRIDGE: fromName = tr("Bridge"); break;
+    case CONTROL_ECR: fromName = tr("ECR"); break;
+    case CONTROL_LOCAL: fromName = tr("Local"); break;
+    }
+
+    QString toName;
+    switch (static_cast<ControlPosition>(to)) {
+    case CONTROL_BRIDGE: toName = tr("Bridge"); break;
+    case CONTROL_ECR: toName = tr("ECR"); break;
+    case CONTROL_LOCAL: toName = tr("Local"); break;
+    }
+
+    m_transferRequestLabel->setText(
+        tr("Control Transfer Request\n\n%1 requests control\nTransfer to %2?\n\nTimeout: %3s")
+        .arg(fromName).arg(toName).arg(m_transferCountdown));
+
+    m_transferRequestWidget->setVisible(true);
+    m_transferCountdownTimer->start(1000);
+    m_transferFlashTimer->start(300);
+}
+
+void MainWindow::onConfirmTransferClicked()
+{
+    m_transferCountdownTimer->stop();
+    m_transferFlashTimer->stop();
+    resetTransferButtonsStyle();
+    m_transferRequestWidget->setVisible(false);
+    m_controller->confirmControlTransfer(static_cast<int>(m_pendingTransferTo));
+}
+
+void MainWindow::onRejectTransferClicked()
+{
+    m_transferCountdownTimer->stop();
+    m_transferFlashTimer->stop();
+    resetTransferButtonsStyle();
+    m_transferRequestWidget->setVisible(false);
+    m_controller->rejectControlTransfer(static_cast<int>(m_pendingTransferTo));
+}
+
+void MainWindow::onTransferCountdownTick()
+{
+    m_transferCountdown--;
+    if (m_transferCountdown <= 0) {
+        hideTransferRequest();
+    } else {
+        QString fromName;
+        switch (m_pendingTransferFrom) {
+        case CONTROL_BRIDGE: fromName = tr("Bridge"); break;
+        case CONTROL_ECR: fromName = tr("ECR"); break;
+        case CONTROL_LOCAL: fromName = tr("Local"); break;
+        }
+
+        QString toName;
+        switch (m_pendingTransferTo) {
+        case CONTROL_BRIDGE: toName = tr("Bridge"); break;
+        case CONTROL_ECR: toName = tr("ECR"); break;
+        case CONTROL_LOCAL: toName = tr("Local"); break;
+        }
+
+        m_transferRequestLabel->setText(
+            tr("Control Transfer Request\n\n%1 requests control\nTransfer to %2?\n\nTimeout: %3s")
+            .arg(fromName).arg(toName).arg(m_transferCountdown));
+    }
+}
+
+void MainWindow::hideTransferRequest()
+{
+    m_transferCountdownTimer->stop();
+    m_transferFlashTimer->stop();
+    resetTransferButtonsStyle();
+    m_transferRequestWidget->setVisible(false);
+}
+
+void MainWindow::onTransferFlashTick()
+{
+    static bool toggle = false;
+    toggle = !toggle;
+
+    if (toggle) {
+        m_btnConfirmTransfer->setStyleSheet(
+            "QPushButton { background-color: #FFEB3B; color: black; border: none; "
+            "border-radius: 6px; padding: 8px 20px; font-weight: bold; font-size: 12px; "
+            "box-shadow: 0 0 15px #FFEB3B; }");
+        m_btnRejectTransfer->setStyleSheet(
+            "QPushButton { background-color: #FF9800; color: white; border: none; "
+            "border-radius: 6px; padding: 8px 20px; font-weight: bold; font-size: 12px; "
+            "box-shadow: 0 0 15px #FF9800; }");
+        m_transferRequestWidget->setStyleSheet(
+            "background-color: #ff5722; border: 3px solid #bf360c; border-radius: 10px;"
+            "padding: 8px; box-shadow: 0 0 20px #ff5722;");
+    } else {
+        resetTransferButtonsStyle();
+        m_transferRequestWidget->setStyleSheet(
+            "background-color: #ff5722; border: 3px solid #bf360c; border-radius: 10px;"
+            "padding: 8px;");
+    }
+}
+
+void MainWindow::resetTransferButtonsStyle()
+{
+    m_btnConfirmTransfer->setStyleSheet(
+        "QPushButton { background-color: #4CAF50; color: white; border: none; "
+        "border-radius: 6px; padding: 8px 20px; font-weight: bold; font-size: 12px; }"
+        "QPushButton:hover { background-color: #66BB6A; }"
+        "QPushButton:pressed { background-color: #388E3C; }");
+
+    m_btnRejectTransfer->setStyleSheet(
+        "QPushButton { background-color: #f44336; color: white; border: none; "
+        "border-radius: 6px; padding: 8px 20px; font-weight: bold; font-size: 12px; }"
+        "QPushButton:hover { background-color: #ef5350; }"
+        "QPushButton:pressed { background-color: #D32F2F; }");
+}
+
+void MainWindow::onSwitchStatesChanged(int local, int ecr)
+{
+    m_localSwitch = static_cast<LocalSwitchPosition>(local);
+    m_ecrSwitch = static_cast<EcrSwitchPosition>(ecr);
+    updateSwitchDisplay();
 }

@@ -4,6 +4,7 @@
 #include "can_interface.h"
 #include "canbus_stub.h"
 #include "src/core/mei_controller.h"
+#include "config_path.h"
 
 // ============================================================
 // ACC20 主机接口DPU (MEI) 主入口
@@ -24,12 +25,20 @@ int main(int argc, char *argv[])
 
     // 创建 MEI 控制器
     MeiController controller;
+    const QString configPath =
+        ConfigPath::resolve(QStringLiteral("mei_config.ini"), app.arguments());
+    if (!controller.initialize(configPath)) {
+        qCritical() << "[MEI] 控制器初始化失败, 程序退出";
+        return -1;
+    }
 
     // 创建 CAN 接口
     CanInterface canIf(NODE_MEI, &controller);
 
     // 初始化 CAN 接口
-    bool canOk = canIf.initialize("can0", "can1", 250000);
+    bool canOk = canIf.initialize(controller.config()->can0Interface(),
+                                  controller.config()->can1Interface(),
+                                  controller.config()->canBaudRate());
     if (!canOk) {
         qWarning() << "[MEI] CAN 接口初始化失败, 使用桩模式";
     }
@@ -40,12 +49,6 @@ int main(int argc, char *argv[])
     // 连接 CAN 接收信号
     QObject::connect(&canIf, &CanInterface::frameReceived,
                      &controller, &MeiController::processCanFrame);
-
-    // 初始化控制器
-    if (!controller.initialize()) {
-        qCritical() << "[MEI] 控制器初始化失败, 程序退出";
-        return -1;
-    }
 
     qDebug() << "[MEI] 系统启动完成, 进入事件循环...";
 

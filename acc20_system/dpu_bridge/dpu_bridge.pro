@@ -32,13 +32,6 @@ SOURCES += \
     src/ui/acp_control_page.cpp \
     src/ui/acp_misc_page.cpp
 
-# include common implementation sources so DpuBridge links with shared helpers
-SOURCES += \
-    ../common/can_protocol.cpp \
-    ../common/can_interface.cpp \
-    ../common/dpu_base.cpp \
-    ../common/app_config.cpp
-
 # ============================================================
 # 头文件
 # ============================================================
@@ -58,14 +51,6 @@ HEADERS += \
     src/ui/acp_control_page.h \
     src/ui/acp_misc_page.h
 
-# include common headers so moc is generated for Q_OBJECT classes
-HEADERS += \
-    ../common/can_interface.h \
-    ../common/dpu_base.h \
-    ../common/app_config.h \
-    ../common/can_protocol.h \
-    ../common/canbus_stub.h
-
 # ============================================================
 # 包含路径
 # ============================================================
@@ -79,6 +64,9 @@ INCLUDEPATH += \
     $$PWD/../common \
     $$PWD/../common/src \
     $$PWD/../common/src/core
+
+ACC20_COMMON_DIR = $$clean_path($$PWD/../common)
+include($$ACC20_COMMON_DIR/acc20_common_link.pri)
 
 # ============================================================
 # 平台特定配置

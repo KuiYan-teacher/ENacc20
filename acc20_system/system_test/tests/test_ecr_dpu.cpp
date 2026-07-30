@@ -2,7 +2,7 @@
  * @file test_ecr_dpu.cpp
  * @brief 集控室DPU测试实现
  *
- * 测试集控室PBT节点的各项功能
+ * 测试集控室 MPP 节点的各项功能
  */
 #include "test_ecr_dpu.h"
 #include "../src/can_bus_simulator.h"
@@ -19,7 +19,7 @@
 void TestEcrDpu::testEcrInitialization()
 {
     CanBusSimulator bus;
-    DpuNodeSimulator pbt(NODE_PBT);
+    DpuNodeSimulator pbt(NODE_MPP);
 
     pbt.setCanBus(&bus);
     bool ok = pbt.initialize();
@@ -38,12 +38,12 @@ void TestEcrDpu::testEcrInitialization()
 void TestEcrDpu::testEcrOperation()
 {
     CanBusSimulator bus;
-    DpuNodeSimulator pbt(NODE_PBT);
+    DpuNodeSimulator pbt(NODE_MPP);
     DpuNodeSimulator mei(NODE_MEI);
 
     pbt.setCanBus(&bus);
     mei.setCanBus(&bus);
-    bus.registerNode(NODE_PBT, &pbt);
+    bus.registerNode(NODE_MPP, &pbt);
     bus.registerNode(NODE_MEI, &mei);
 
     pbt.initialize();
@@ -57,7 +57,7 @@ void TestEcrDpu::testEcrOperation()
 
     CanFrame frame;
     frame.from(cmd);
-    frame.id = CanFrame::makeCanId(CAN_FUNC_ENGINE_CMD, NODE_PBT,
+    frame.id = CanFrame::makeCanId(CAN_FUNC_ENGINE_CMD, NODE_MPP,
                                     NODE_MEI);
     pbt.sendFrame(frame);
 
@@ -82,12 +82,12 @@ void TestEcrDpu::testEcrControlResponse()
 {
     CanBusSimulator bus;
     DpuNodeSimulator acp(NODE_ACP);
-    DpuNodeSimulator pbt(NODE_PBT);
+    DpuNodeSimulator pbt(NODE_MPP);
 
     acp.setCanBus(&bus);
     pbt.setCanBus(&bus);
     bus.registerNode(NODE_ACP, &acp);
-    bus.registerNode(NODE_PBT, &pbt);
+    bus.registerNode(NODE_MPP, &pbt);
 
     acp.initialize();
     pbt.initialize();
@@ -109,7 +109,7 @@ void TestEcrDpu::testEcrControlResponse()
     req.requestType = 1;
     CanFrame frame2;
     frame2.from(req);
-    frame2.id = CanFrame::makeCanId(CAN_FUNC_TRANSFER_REQ, NODE_PBT,
+    frame2.id = CanFrame::makeCanId(CAN_FUNC_TRANSFER_REQ, NODE_MPP,
                                      NODE_BROADCAST);
     pbt.sendFrame(frame2);
 

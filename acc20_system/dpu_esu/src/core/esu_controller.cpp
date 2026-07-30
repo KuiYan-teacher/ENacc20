@@ -137,8 +137,9 @@ void EsuController::processCanFrame(const CanFrame &frame)
         break;
     }
 
-    case CAN_FUNC_COMMAND: {
-        // 接收控制命令 (来自ACP)
+    case CAN_FUNC_COMMAND:
+    case CAN_FUNC_ENGINE_CMD: {
+        // 接收操作站命令；安全输出仍由 ESU 独立产生。
         if (frame.dlc >= 1) {
             uint8_t cmdType = frame.data[0];
             switch (static_cast<EngineCommandType>(cmdType)) {
@@ -152,7 +153,10 @@ void EsuController::processCanFrame(const CanFrame &frame)
                 break;
             case CMD_ESTOP:
                 // 紧急停车: 直接触发停车
-                m_safetyLogic->cancelShutDown();
+                m_safetyLogic->triggerEmergencyShutDown();
+                sendAlarmData(0x01FF,
+                              static_cast<uint8_t>(ALARM_SHUT_DOWN),
+                              static_cast<uint8_t>(ALARM_ACTIVE), 0);
                 qDebug() << "[ESU] 收到紧急停车命令";
                 break;
             default:

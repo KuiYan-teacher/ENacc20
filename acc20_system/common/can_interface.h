@@ -5,6 +5,7 @@
 #include <QTimer>
 #include <QElapsedTimer>
 #include <QMap>
+#include <QHash>
 
 #include "can_protocol.h"
 
@@ -62,7 +63,7 @@ public:
     /// @param channel 通道号 (0=CAN0, 1=CAN1)
     void processIncomingFrame(const CanFrame &frame, int channel);
 
-    /// 启动心跳发送
+    /// 启动通信健康监视。节点心跳由 DpuBase 统一发送。
     void startHeartbeat();
 
     /// 停止心跳发送
@@ -76,6 +77,15 @@ public:
 
     /// 当前活动通道 (0=CAN0, 1=CAN1, -1=无)
     int activeChannel() const;
+
+    /// 指定物理通道是否健康。
+    bool isChannelHealthy(int channel) const;
+
+    /// 指定物理通道的协议状态。
+    CanBusState channelState(int channel) const;
+
+    /// 远端节点是否在 300 ms 心跳窗口内在线。
+    bool isNodeOnline(DpuNodeId nodeId) const;
 
     /// 获取本节点 ID
     DpuNodeId localNodeId() const { return m_localNodeId; }
@@ -97,6 +107,9 @@ signals:
     /// @param errorMsg 错误描述
     void canError(const QString &errorMsg);
 
+    /// 远端节点在线状态变化。
+    void nodeOnlineChanged(DpuNodeId nodeId, bool online);
+
 private slots:
     void onHeartbeatTick();
 
@@ -108,6 +121,11 @@ private slots:
 #endif
 
 private:
+    struct RecentFrame {
+        int64_t timestampMs;
+        int channel;
+    };
+
     /// 连接单个 CAN 设备
     bool connectCanDevice(const QString &interfaceName, int channel);
 
@@ -116,6 +134,12 @@ private:
 
     /// 发送原始帧到指定通道
     void writeToChannel(int channel, const CanFrame &frame);
+
+    /// 校验扩展 CAN 帧的协议字段。
+    bool validateFrame(const CanFrame &frame) const;
+
+    /// 构造双总线接收去重键。
+    QByteArray dedupKey(const CanFrame &frame) const;
 
     // ---- 成员变量 ----
     DpuNodeId m_localNodeId;     ///< 本节点 ID
@@ -136,12 +160,11 @@ private:
     QElapsedTimer m_can0LastRecv;  ///< CAN0 最后接收时间
     QElapsedTimer m_can1LastRecv;  ///< CAN1 最后接收时间
 
-    // 心跳计数器
-    uint8_t m_heartbeatSeq;      ///< 心跳序号 (0~25, 循环)
-
-    // 帧去重 (防止双路重复接收)
-    uint32_t m_lastFrameId;      ///< 上一帧 ID
-    int64_t  m_lastFrameTime;    ///< 上一帧接收时间 (ms)
+    // 帧去重与远端节点心跳表
+    QHash<QByteArray, RecentFrame> m_recentFrames;
+    QMap<DpuNodeId, int64_t> m_nodeLastHeartbeat;
+    QMap<DpuNodeId, bool> m_nodeOnline;
+    int m_baudRate;
 
     // 常量
     static constexpr int HEARTBEAT_INTERVAL_MS = 100;  ///< 心跳发送间隔 (ms)

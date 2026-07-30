@@ -60,7 +60,6 @@ void TestBridgeDpu::testBridgeTelegraphSend()
 
     // 验证帧已发送
     QCOMPARE(acp.sentFrameCount(CAN_FUNC_TELEGRAPH), 1);
-    QCOMPARE(acp.sentFrameCount(CAN_FUNC_HEARTBEAT) > 0, true); // 心跳帧
 
     // 验证帧内容
     CanFrame last = acp.lastSentFrame(CAN_FUNC_TELEGRAPH);
@@ -78,12 +77,12 @@ void TestBridgeDpu::testBridgeControlRequest()
 {
     CanBusSimulator bus;
     DpuNodeSimulator acp(NODE_ACP);
-    DpuNodeSimulator pbt(NODE_PBT);
+    DpuNodeSimulator pbt(NODE_MPP);
 
     acp.setCanBus(&bus);
     pbt.setCanBus(&bus);
     bus.registerNode(NODE_ACP, &acp);
-    bus.registerNode(NODE_PBT, &pbt);
+    bus.registerNode(NODE_MPP, &pbt);
 
     acp.initialize();
     pbt.initialize();

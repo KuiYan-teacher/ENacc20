@@ -21,7 +21,7 @@ RpmuController::RpmuController(QObject *parent)
     : DpuBase(NODE_RPMU1, QStringLiteral("RPMU"), parent)
     , m_rpmCalculator(new RpmCalculator(this))
     , m_rpmSensor(new RpmSensor(this))
-    , m_config(new RpmuConfig("rpmu_config.ini", this))
+    , m_config(nullptr)
     , m_rpmSampleTimer(new QTimer(this))
     , m_actualNodeId(NODE_RPMU1)
 {

@@ -1,9 +1,8 @@
 #ifndef ECR_CONTROLLER_H
 #define ECR_CONTROLLER_H
 
-#include <QObject>
-#include <QTimer>
 #include <QVector>
+#include "dpu_base.h"
 #include "enums.h"
 
 #ifdef ACC20_NO_CAN_HARDWARE
@@ -17,10 +16,10 @@ class ControlPositionManager;
 class EcrConfig;
 
 /// 集控室DPU控制器
-/// 对标 Kongsberg ACC20 系统的 PBT(按钮式车钟) + MPP(多功能面板)
-/// 节点ID: NODE_MPP(0x09)，同时管理 NODE_PBT(0x08) 功能
+/// 对标 Kongsberg ACC20 系统的 MPP(多功能面板)
+/// 节点ID: NODE_MPP(0x09)。NODE_PBT(0x08) 只保留给独立物理节点。
 /// 功能: 从驾驶台获取控制权、向机旁交出控制权、按钮式车钟操作
-class EcrController : public QObject {
+class EcrController : public DpuBase {
     Q_OBJECT
 
 public:
@@ -28,7 +27,11 @@ public:
     ~EcrController();
 
     /// 初始化系统
-    bool initialize(const QString &configPath = "ecr_config.ini");
+    bool initialize() override;
+    bool initialize(const QString &configPath);
+
+    /// DpuBase CAN 帧入口
+    void processCanFrame(const CanFrame &frame) override;
 
     /// 获取各子系统
     EngineDataModel *dataModel() const { return m_dataModel; }
@@ -99,9 +102,6 @@ signals:
     /// 控制权切换请求
     void controlTransferRequested(ControlPosition from, ControlPosition to);
 
-    /// 发送CAN帧（连接到CanInterface::sendFrame）
-    void sendCanFrame(const CanFrame &frame);
-
 public slots:
     /// 外部 CAN 帧处理入口（连接 CanInterface::frameReceived）
     void handleCanFrame(const CanFrame &frame);
@@ -124,10 +124,6 @@ private:
     EngineDataModel *m_dataModel;
     ControlPositionManager *m_ctrlPos;
     EcrConfig *m_config;
-
-    // 定时器
-    QTimer *m_dataRefreshTimer;
-    QTimer *m_heartbeatTimer;
 
     // 当前按钮式车钟挡位
     TelegraphGear m_currentTelegraphGear;

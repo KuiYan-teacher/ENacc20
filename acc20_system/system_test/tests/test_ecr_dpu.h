@@ -2,7 +2,7 @@
  * @file test_ecr_dpu.h
  * @brief 集控室DPU测试
  *
- * 测试集控室PBT节点的初始化、操作、控制权响应等功能
+ * 测试集控室 MPP 节点的初始化、操作、控制权响应等功能
  */
 #ifndef TEST_ECR_DPU_H
 #define TEST_ECR_DPU_H

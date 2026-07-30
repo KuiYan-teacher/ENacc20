@@ -28,6 +28,12 @@ private slots:
 
     /// 工具函数测试
     void testUtilityFunctions();
+
+    /// 统一控制权与命令来源校验测试
+    void testControlAuthority();
+
+    /// 双 CAN 载荷去重与节点心跳在线测试
+    void testCanRedundancyDedup();
 };
 
 #endif // TEST_CAN_PROTOCOL_H

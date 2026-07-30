@@ -10,7 +10,8 @@ DguController::DguController(QObject *parent)
     : DpuBase(NODE_DGU, QStringLiteral("DGU"), parent)
     , m_pid(new PidController(this))
     , m_actuator(new FuelActuator(this))
-    , m_config(new DguConfig("dgu_config.ini", this))
+    , m_config(nullptr)
+    , m_authority(new ControlAuthorityManager(this))
     , m_rpmSetpoint(0)
     , m_actualRpm(0)
     , m_fuelIndex(0.0)
@@ -34,12 +35,14 @@ DpuNodeId DguController::getNodeId() const
 
 bool DguController::initialize()
 {
+    return initialize(QStringLiteral("dgu_config.ini"));
+}
+
+bool DguController::initialize(const QString &configPath)
+{
     qDebug() << "[DGU] 初始化数字调速器DPU...";
 
-    if (!m_config) {
-        qCritical() << "[DGU] initialize: m_config is null";
-        return false;
-    }
+    m_config = new DguConfig(configPath, this);
 
     if (!m_actuator) {
         qCritical() << "[DGU] initialize: m_actuator is null";
@@ -110,6 +113,11 @@ void DguController::processCanFrame(const CanFrame &frame)
     switch (func) {
     case CAN_FUNC_RPM_DATA: {
         // 转速数据 (来自 RPMU)
+        if (frame.sourceNode() != NODE_RPMU1 &&
+            frame.sourceNode() != NODE_RPMU2) {
+            qWarning() << "[DGU] 拒绝非 RPMU 转速数据";
+            break;
+        }
         if (frame.dlc >= sizeof(CanMsgRpm)) {
             const CanMsgRpm &msg = frame.as<CanMsgRpm>();
             if (msg.status == 1) {
@@ -121,6 +129,11 @@ void DguController::processCanFrame(const CanFrame &frame)
 
     case CAN_FUNC_TELEGRAPH: {
         // 车钟数据 (来自 LTU/ACP) — 作为转速设定值
+        if (!m_authority->isCommandSourceAuthorized(frame.sourceNode())) {
+            qWarning() << "[DGU] 拒绝非当前控制位置车钟命令，来源"
+                       << dpuNodeName(frame.sourceNode());
+            break;
+        }
         if (frame.dlc >= sizeof(CanMsgTelegraph)) {
             const CanMsgTelegraph &msg = frame.as<CanMsgTelegraph>();
             setRpmSetpoint(msg.leverPosition);
@@ -132,6 +145,13 @@ void DguController::processCanFrame(const CanFrame &frame)
         // 通用控制命令
         if (frame.dlc >= 1) {
             uint8_t cmd = frame.data[0];
+            const EngineCommandType authCommand =
+                cmd == 0x03 ? CMD_ESTOP : CMD_SET_RPM;
+            if (!m_authority->isEngineCommandAuthorized(frame.sourceNode(),
+                                                         authCommand)) {
+                qWarning() << "[DGU] 拒绝未授权通用命令";
+                break;
+            }
             switch (cmd) {
             case 0x01: // 手动模式
                 setManualMode(true);
@@ -155,8 +175,14 @@ void DguController::processCanFrame(const CanFrame &frame)
     case CAN_FUNC_ENGINE_CMD: {
         // 主机控制命令 (来自 ACP 或 ESU)
         if (frame.dlc >= sizeof(CanMsgEngineCmd)) {
-            const CanMsgEngineCmd &cmd = frame.as<CanMsgEngineCmd>();
-            switch (static_cast<EngineCommandType>(cmd.commandType)) {
+            const CanMsgEngineCmd cmd = frame.as<CanMsgEngineCmd>();
+            const auto command = static_cast<EngineCommandType>(cmd.commandType);
+            if (!m_authority->isEngineCommandAuthorized(frame.sourceNode(),
+                                                         command)) {
+                qWarning() << "[DGU] 拒绝未授权主机命令";
+                break;
+            }
+            switch (command) {
             case CMD_SET_RPM:
                 setRpmSetpoint(cmd.targetRpm);
                 break;
@@ -174,6 +200,17 @@ void DguController::processCanFrame(const CanFrame &frame)
                 break;
             default:
                 break;
+            }
+        }
+        break;
+    }
+
+    case CAN_FUNC_TRANSFER_REQ: {
+        CanMsgTransferReq request{};
+        if (frame.decode(request)) {
+            QString error;
+            if (!m_authority->applyTransfer(request, frame.sourceNode(), &error)) {
+                qWarning() << "[DGU] 拒绝控制权事务:" << error;
             }
         }
         break;

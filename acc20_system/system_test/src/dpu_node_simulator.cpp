@@ -168,8 +168,5 @@ CanFrame DpuNodeSimulator::lastSentFrame(CanFunctionType func) const
             return m_sentFrames[i];
         }
     }
-    // 返回空帧
-    CanFrame empty;
-    std::memset(&empty, 0, sizeof(empty));
-    return empty;
+    return CanFrame{};
 }

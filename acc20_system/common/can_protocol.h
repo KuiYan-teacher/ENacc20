@@ -3,6 +3,8 @@
 
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
+#include <QByteArray>
 #include <QString>
 
 // ============================================================
@@ -33,11 +35,13 @@ enum DpuNodeId : uint8_t {
     NODE_PBT       = 0x08,  ///< Pushbutton Telegraph (按钮车钟)
     NODE_MPP       = 0x09,  ///< Multi-Purpose Panel (多功能面板)
     NODE_ACP       = 0x0A,  ///< AutoChief Control Panel (驾驶台控制面板)
-    NODE_BWU       = 0x0B   ///< Bridge Wing Unit (翼台单元, 可选扩展)
+    NODE_BWU       = 0x0B,  ///< Bridge Wing Unit (翼台单元, 可选扩展)
+    NODE_LCP       = 0x0C   ///< Local Control Panel (机旁控制面板)
 };
 
 // ===================== 工具函数前向声明 =====================
 QString dpuNodeName(DpuNodeId id);
+bool isKnownDpuNode(DpuNodeId id, bool allowBroadcast = true);
 
 // ===================== CAN 功能类型枚举 =====================
 enum CanFunctionType : uint8_t {
@@ -120,8 +124,10 @@ struct CanMsgTelegraph {
 struct CanMsgTransferReq {
     uint8_t  fromPosition;   ///< byte 0: 当前控制位置 (ControlPosition)
     uint8_t  toPosition;     ///< byte 1: 目标控制位置 (ControlPosition)
-    uint8_t  requestType;    ///< byte 2: 0=请求, 1=确认, 2=拒绝
-    uint8_t  reserved[5];    ///< bytes 3-7: 保留
+    uint8_t  requestType;    ///< byte 2: TransferRequestType
+    uint16_t transactionId;  ///< bytes 3-4: 切换事务号
+    uint16_t stateVersion;   ///< bytes 5-6: 控制权状态版本
+    uint8_t  flags;          ///< byte 7: bit0=机旁强制切换
 };
 
 /// 心跳消息 (CAN_FUNC_HEARTBEAT, 8 bytes)
@@ -145,13 +151,59 @@ struct CanMsgEngineCmd {
     uint8_t  reserved[2];      ///< bytes 6-7: 保留
 };
 
+/// 转换开关状态消息 (用于 CAN_FUNC_STATUS_DATA 扩展, 8 bytes)
+/// 来源: MEI/MPP -> 目标: 广播
+/// 用于同步机旁和集控室转换开关状态
+struct CanMsgSwitchState {
+    uint8_t  localSwitch;      ///< byte 0: 机旁转换开关位置 (LocalSwitchPosition)
+    uint8_t  ecrSwitch;        ///< byte 1: 集控室转换开关位置 (EcrSwitchPosition)
+    uint8_t  currentControl;   ///< byte 2: 当前控制位置 (ControlPosition)
+    uint8_t  reserved[5];      ///< bytes 3-7: 保留
+};
+
 #pragma pack(pop)
+
+static_assert(sizeof(CanMsgRpm) == 8, "CanMsgRpm must be 8 bytes");
+static_assert(sizeof(CanMsgPressure) == 8, "CanMsgPressure must be 8 bytes");
+static_assert(sizeof(CanMsgFuel) == 8, "CanMsgFuel must be 8 bytes");
+static_assert(sizeof(CanMsgStatus) == 8, "CanMsgStatus must be 8 bytes");
+static_assert(sizeof(CanMsgAlarm) == 8, "CanMsgAlarm must be 8 bytes");
+static_assert(sizeof(CanMsgTelegraph) == 8, "CanMsgTelegraph must be 8 bytes");
+static_assert(sizeof(CanMsgTransferReq) == 8, "CanMsgTransferReq must be 8 bytes");
+static_assert(sizeof(CanMsgHeartbeat) == 8, "CanMsgHeartbeat must be 8 bytes");
+static_assert(sizeof(CanMsgEngineCmd) == 8, "CanMsgEngineCmd must be 8 bytes");
+static_assert(sizeof(CanMsgSwitchState) == 8, "CanMsgSwitchState must be 8 bytes");
+
+template<typename T>
+QByteArray encodeCanPayload(const T &message)
+{
+    static_assert(std::is_trivially_copyable<T>::value,
+                  "CAN payload must be trivially copyable");
+    static_assert(sizeof(T) <= 8, "CAN payload must be <= 8 bytes");
+    QByteArray payload(8, '\0');
+    std::memcpy(payload.data(), &message, sizeof(T));
+    return payload;
+}
+
+template<typename T>
+bool decodeCanPayload(const QByteArray &payload, T &message)
+{
+    static_assert(std::is_trivially_copyable<T>::value,
+                  "CAN payload must be trivially copyable");
+    static_assert(sizeof(T) <= 8, "CAN payload must be <= 8 bytes");
+    std::memset(&message, 0, sizeof(T));
+    if (payload.size() < static_cast<int>(sizeof(T))) {
+        return false;
+    }
+    std::memcpy(&message, payload.constData(), sizeof(T));
+    return true;
+}
 
 // ===================== 通用 CAN 帧结构 =====================
 struct CanFrame {
-    uint32_t id;        ///< 29-bit CAN ID (扩展帧格式)
-    uint8_t  dlc;       ///< 数据长度 (固定为 8)
-    uint8_t  data[8];   ///< 数据负载
+    uint32_t id = 0;        ///< 29-bit CAN ID (扩展帧格式)
+    uint8_t  dlc = 0;       ///< 数据长度 (0~8)
+    uint8_t  data[8] = {};  ///< 数据负载
 
     /// 解析 CAN ID 中的功能类型字段
     CanFunctionType funcType() const {
@@ -187,15 +239,34 @@ struct CanFrame {
              | (static_cast<uint32_t>(sub)  & 0x1F);
     }
 
-    /// 将数据负载解释为指定结构体 (通过 memcpy 安全转换)
+    /// 通过 memcpy 将数据负载解码为值，避免 ARM 上的未对齐访问。
+    /// DLC 不足时返回零初始化结果；需要区分错误时使用 decode()。
     template<typename T>
-    const T& as() const {
-        return *reinterpret_cast<const T*>(data);
+    T as() const {
+        T value{};
+        decode(value);
+        return value;
+    }
+
+    /// 安全解码数据负载。
+    template<typename T>
+    bool decode(T &value) const {
+        static_assert(std::is_trivially_copyable<T>::value,
+                      "CAN payload must be trivially copyable");
+        static_assert(sizeof(T) <= 8, "CAN payload must be <= 8 bytes");
+        std::memset(&value, 0, sizeof(T));
+        if (dlc < sizeof(T)) {
+            return false;
+        }
+        std::memcpy(&value, data, sizeof(T));
+        return true;
     }
 
     /// 从结构体填充数据负载
     template<typename T>
     void from(const T &msg) {
+        static_assert(std::is_trivially_copyable<T>::value,
+                      "CAN payload must be trivially copyable");
         static_assert(sizeof(T) <= 8, "CAN payload must be <= 8 bytes");
         std::memset(data, 0, 8);
         std::memcpy(data, &msg, sizeof(T));
@@ -214,6 +285,16 @@ struct CanFrame {
             .arg(subType())
             .arg(dlc);
     }
+};
+
+/// 控制权事务报文类型。0~2 保持与既有报文兼容。
+enum TransferRequestType : uint8_t {
+    TRANSFER_REQUEST = 0,
+    TRANSFER_ACCEPT  = 1,
+    TRANSFER_REJECT  = 2,
+    TRANSFER_COMMIT  = 3,
+    TRANSFER_CANCEL  = 4,
+    TRANSFER_FORCE   = 5
 };
 
 // ===================== DPU 节点状态枚举 =====================

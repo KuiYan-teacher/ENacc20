@@ -12,6 +12,7 @@
 #include <QDebug>
 
 #include "can_interface.h"
+#include "config_path.h"
 #include "src/core/ltu_controller.h"
 #include "src/config/ltu_config.h"
 
@@ -29,7 +30,9 @@ int main(int argc, char *argv[])
     qDebug() << "========================================";
 
     // 1. 加载配置
-    LtuConfig config("ltu_config.ini");
+    const QString configPath =
+        ConfigPath::resolve(QStringLiteral("ltu_config.ini"), app.arguments());
+    LtuConfig config(configPath);
     if (!config.load()) {
         qWarning() << "[LTU] 配置加载失败, 使用默认值";
     }
@@ -37,6 +40,18 @@ int main(int argc, char *argv[])
     // 2. 创建车钟控制器
     DpuNodeId nodeId = (config.nodeId() == 7) ? NODE_LTU2 : NODE_LTU;
     LtuController controller(nodeId, config);
+
+    CanInterface canIf(nodeId, &controller);
+    const bool canOk = canIf.initialize(config.can0Interface(),
+                                        config.can1Interface(),
+                                        config.canBaudRate());
+    controller.setCanInterface(&canIf);
+    QObject::connect(&canIf, &CanInterface::frameReceived,
+                     &controller, &LtuController::processCanFrame);
+    if (!canOk) {
+        qWarning() << "[LTU] CAN 接口初始化失败";
+    }
+
     if (!controller.initialize()) {
         qCritical() << "[LTU] 车钟控制器初始化失败";
         return -1;

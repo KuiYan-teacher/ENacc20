@@ -28,18 +28,6 @@ SOURCES += \
     src/io/rpm_sensor.cpp \
     src/config/rpmu_config.cpp
 
-SOURCES += \
-    ../common/can_protocol.cpp \
-    ../common/can_interface.cpp \
-    ../common/dpu_base.cpp \
-    ../common/app_config.cpp
-
-HEADERS += \
-    ../common/can_interface.h \
-    ../common/dpu_base.h \
-    ../common/app_config.h \
-    ../common/can_protocol.h
-
 # ============================================================
 # 头文件
 # ============================================================
@@ -58,7 +46,10 @@ INCLUDEPATH += \
     $$PWD/src/core \
     $$PWD/src/io \
     $$PWD/src/config \
-    $$PWD/../../common
+    $$PWD/../common
+
+ACC20_COMMON_DIR = $$clean_path($$PWD/../common)
+include($$ACC20_COMMON_DIR/acc20_common_link.pri)
 
 # ============================================================
 # 平台特定配置

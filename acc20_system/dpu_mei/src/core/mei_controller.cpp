@@ -10,7 +10,8 @@ MeiController::MeiController(QObject *parent)
     , m_engineLogic(new EngineLogic(this))
     , m_sensor(new SensorInterface(this))
     , m_actuator(new ActuatorInterface(this))
-    , m_config(new MeiConfig("mei_config.ini", this))
+    , m_config(nullptr)
+    , m_authority(new ControlAuthorityManager(this))
 {
 }
 
@@ -25,9 +26,15 @@ DpuNodeId MeiController::getNodeId() const
 
 bool MeiController::initialize()
 {
+    return initialize(QStringLiteral("mei_config.ini"));
+}
+
+bool MeiController::initialize(const QString &configPath)
+{
     qDebug() << "[MEI] 初始化主机接口DPU...";
 
     // 加载配置
+    m_config = new MeiConfig(configPath, this);
     m_config->load();
 
     // 初始化传感器接口
@@ -99,9 +106,17 @@ void MeiController::processCanFrame(const CanFrame &frame)
 
     switch (func) {
     case CAN_FUNC_COMMAND: {
-        // 通用控制命令
+        // 兼容旧通用命令，但仍执行控制权来源校验。
         if (frame.dlc >= 1) {
             uint8_t cmd = frame.data[0];
+            const EngineCommandType legacyCommand =
+                cmd == 0x05 ? CMD_ESTOP : static_cast<EngineCommandType>(cmd);
+            if (!m_authority->isEngineCommandAuthorized(frame.sourceNode(),
+                                                         legacyCommand)) {
+                qWarning() << "[MEI] 拒绝未授权旧命令，来源"
+                           << dpuNodeName(frame.sourceNode());
+                break;
+            }
             switch (cmd) {
             case 0x01:
                 engineStart();
@@ -132,8 +147,16 @@ void MeiController::processCanFrame(const CanFrame &frame)
     case CAN_FUNC_ENGINE_CMD: {
         // 主机控制命令 (来自 ACP)
         if (frame.dlc >= sizeof(CanMsgEngineCmd)) {
-            const CanMsgEngineCmd &cmd = frame.as<CanMsgEngineCmd>();
-            switch (static_cast<EngineCommandType>(cmd.commandType)) {
+            const CanMsgEngineCmd cmd = frame.as<CanMsgEngineCmd>();
+            const auto command = static_cast<EngineCommandType>(cmd.commandType);
+            if (!m_authority->isEngineCommandAuthorized(frame.sourceNode(),
+                                                         command)) {
+                qWarning() << "[MEI] 拒绝未授权主机命令"
+                           << engineCommandCN(command) << "来源"
+                           << dpuNodeName(frame.sourceNode());
+                break;
+            }
+            switch (command) {
             case CMD_START:
                 engineStart();
                 break;
@@ -163,9 +186,15 @@ void MeiController::processCanFrame(const CanFrame &frame)
     case CAN_FUNC_TRANSFER_REQ: {
         // 控制权切换请求
         if (frame.dlc >= sizeof(CanMsgTransferReq)) {
-            const CanMsgTransferReq &req = frame.as<CanMsgTransferReq>();
-            if (req.toPosition == CONTROL_LOCAL) {
-                qDebug() << "[MEI] 控制权切换到机旁";
+            const CanMsgTransferReq req = frame.as<CanMsgTransferReq>();
+            QString error;
+            if (!m_authority->applyTransfer(req, frame.sourceNode(), &error)) {
+                qWarning() << "[MEI] 拒绝控制权事务:" << error;
+            } else if (req.requestType == TRANSFER_ACCEPT ||
+                       req.requestType == TRANSFER_COMMIT ||
+                       req.requestType == TRANSFER_FORCE) {
+                qDebug() << "[MEI] 当前控制位置:"
+                         << controlPositionCN(m_authority->currentPosition());
             }
         }
         break;

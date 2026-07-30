@@ -1,4 +1,5 @@
 #include "local_config.h"
+#include "can_protocol.h"
 #include <QDebug>
 
 LocalConfig::LocalConfig(const QString &configPath, QObject *parent)
@@ -10,8 +11,8 @@ LocalConfig::LocalConfig(const QString &configPath, QObject *parent)
 
 void LocalConfig::setDefaults()
 {
-    // 节点标识（MEI节点）
-    m_nodeId = 0x05;
+    // 节点标识（独立 LCP 节点）
+    m_nodeId = static_cast<int>(NODE_LCP);
     m_nodeName = "Local Control Unit";
     m_nodeType = "LOCAL";
 
@@ -43,6 +44,11 @@ bool LocalConfig::load()
     qDebug() << "[LocalConfig] Loading configuration from" << m_settings->fileName();
 
     m_nodeId = m_settings->value("Node/ID", m_nodeId).toInt();
+    if (m_nodeId != static_cast<int>(NODE_LCP)) {
+        qWarning() << "[LocalConfig] LCP 节点 ID 必须为"
+                   << static_cast<int>(NODE_LCP) << "，忽略配置值" << m_nodeId;
+        m_nodeId = static_cast<int>(NODE_LCP);
+    }
     m_nodeName = m_settings->value("Node/Name", m_nodeName).toString();
     m_nodeType = m_settings->value("Node/Type", m_nodeType).toString();
 

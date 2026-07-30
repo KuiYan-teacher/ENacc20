@@ -7,7 +7,11 @@
  * 纯后台进程，无GUI界面
  */
 #include <QCoreApplication>
+#include <QDebug>
 #include "src/core/rpmu_controller.h"
+#include "src/config/rpmu_config.h"
+#include "../common/can_interface.h"
+#include "../common/config_path.h"
 
 int main(int argc, char *argv[])
 {
@@ -19,9 +23,22 @@ int main(int argc, char *argv[])
 
     // 创建转速检测控制器
     RpmuController controller;
-    if (!controller.initialize("rpmu_config.ini")) {
+    const QString configPath =
+        ConfigPath::resolve(QStringLiteral("rpmu_config.ini"), app.arguments());
+    if (!controller.initialize(configPath)) {
         qCritical("[RPMU] 初始化失败, 程序退出");
         return -1;
+    }
+
+    CanInterface canIf(controller.getNodeId(), &controller);
+    const bool canOk = canIf.initialize(controller.config()->can0Interface(),
+                                        controller.config()->can1Interface(),
+                                        controller.config()->canBaudRate());
+    controller.setCanInterface(&canIf);
+    QObject::connect(&canIf, &CanInterface::frameReceived,
+                     &controller, &RpmuController::processCanFrame);
+    if (!canOk) {
+        qWarning("[RPMU] CAN 接口初始化失败");
     }
 
     qDebug() << "[RPMU] 转速检测单元已启动, 节点ID:"

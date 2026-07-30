@@ -13,6 +13,7 @@
 #include "canbus_stub.h"
 #include "src/core/dgu_controller.h"
 #include "src/config/dgu_config.h"
+#include "config_path.h"
 
 // ============================================================
 // ACC20 数字调速器DPU (DGU) 主入口
@@ -31,27 +32,28 @@ int main(int argc, char *argv[])
     qDebug() << "  Kongsberg AC C20 Distributed Engine Remote Control";
     qDebug() << "========================================";
 
-    // 加载配置文件 (从源代码目录读取)
-    DguConfig config("../dgu_config.ini");
-    if (!config.load()) {
-        qWarning() << "[DGU] 配置加载失败, 使用默认值";
-    }
-
     // 创建 DGU 控制器
     DguController controller;
+    const QString configPath =
+        ConfigPath::resolve(QStringLiteral("dgu_config.ini"), app.arguments());
+    if (!controller.initialize(configPath)) {
+        qCritical() << "[DGU] 控制器初始化失败, 程序退出";
+        return -1;
+    }
 
     // 创建 CAN 接口
-    CanInterface canIf(static_cast<DpuNodeId>(config.nodeId()), &controller);
+    CanInterface canIf(NODE_DGU, &controller);
 
     // 初始化 CAN 接口（从配置文件读取接口名称）
-    bool canOk = canIf.initialize(config.can0Interface(),
-                                  config.can1Interface(),
-                                  config.canBaudRate());
+    bool canOk = canIf.initialize(controller.config()->can0Interface(),
+                                  controller.config()->can1Interface(),
+                                  controller.config()->canBaudRate());
     if (!canOk) {
         qWarning() << "[DGU] CAN 接口初始化失败, 使用桩模式";
     } else {
         qDebug() << "[DGU] CAN 接口初始化成功:"
-                 << config.can0Interface() << "/" << config.can1Interface();
+                 << controller.config()->can0Interface() << "/"
+                 << controller.config()->can1Interface();
     }
 
     // 注入 CAN 接口到控制器
@@ -61,14 +63,8 @@ int main(int argc, char *argv[])
     QObject::connect(&canIf, &CanInterface::frameReceived,
                      &controller, &DguController::processCanFrame);
 
-    // 初始化控制器
-    if (!controller.initialize()) {
-        qCritical() << "[DGU] 控制器初始化失败, 程序退出";
-        return -1;
-    }
-
     qDebug() << "[DGU] 系统启动完成, 节点ID: 0x"
-             << QString::number(static_cast<int>(config.nodeId()), 16)
+             << QString::number(static_cast<int>(NODE_DGU), 16)
              << ", 进入事件循环...";
 
     return app.exec();

@@ -155,6 +155,59 @@ void MainWindow::createPages()
             m_controller->emergencyStop();
         }
     });
+
+    // 转换开关操作
+    connect(m_mainPage, &EcrMainPage::setLocalSwitchPosition,
+            this, [this](LocalSwitchPosition pos) {
+        m_controller->setLocalSwitchPosition(pos);
+    });
+    connect(m_mainPage, &EcrMainPage::setEcrSwitchPosition,
+            this, [this](EcrSwitchPosition pos) {
+        m_controller->setEcrSwitchPosition(pos);
+    });
+
+    // 请求控制权（从驾驶台切换到集控室）
+    connect(m_mainPage, &EcrMainPage::requestControlFromBridge,
+            this, [this]() {
+        m_controller->requestControlFromBridge();
+    });
+
+    // 控制权确认
+    connect(m_mainPage, &EcrMainPage::confirmControlTransfer,
+            this, [this](int toPosition) {
+        m_controller->controlPosition()->confirmTransfer(
+            m_dataModel->currentControl(),
+            static_cast<ControlPosition>(toPosition));
+    });
+    connect(m_mainPage, &EcrMainPage::rejectControlTransfer,
+            this, [this](int toPosition) {
+        m_controller->controlPosition()->rejectTransfer(
+            m_dataModel->currentControl(),
+            static_cast<ControlPosition>(toPosition));
+    });
+
+    // 控制器发出控制权请求时，显示确认对话框
+    connect(m_controller->controlPosition(),
+            &ControlPositionManager::transferRequested,
+            m_mainPage, &EcrMainPage::onTransferRequested);
+
+    // 控制权切换完成后，隐藏确认对话框
+    connect(m_controller->controlPosition(),
+            &ControlPositionManager::controlChanged,
+            m_mainPage, &EcrMainPage::hideTransferRequest);
+
+    // 转换开关状态变化时更新UI
+    connect(m_controller->controlPosition(),
+            &ControlPositionManager::localSwitchChanged,
+            this, [this](LocalSwitchPosition pos) {
+        m_mainPage->onSwitchStatesChanged(pos, m_controller->ecrSwitchPosition());
+    });
+    connect(m_controller->controlPosition(),
+            &ControlPositionManager::ecrSwitchChanged,
+            this, [this](EcrSwitchPosition pos) {
+        m_mainPage->onSwitchStatesChanged(m_controller->localSwitchPosition(), pos);
+    });
+
     m_pageStack->addWidget(m_mainPage);
 
     // 页面1: 报警管理

@@ -29,13 +29,6 @@ SOURCES += \
     src/io/lever_encoder.cpp \
     src/config/ltu_config.cpp
 
-# include common implementation sources so DpuBase/CanInterface are linked
-SOURCES += \
-    ../common/can_protocol.cpp \
-    ../common/can_interface.cpp \
-    ../common/dpu_base.cpp \
-    ../common/app_config.cpp
-
 # ============================================================
 # 头文件
 # ============================================================
@@ -43,13 +36,6 @@ HEADERS += \
     src/core/ltu_controller.h \
     src/io/lever_encoder.h \
     src/config/ltu_config.h
-
-# common headers (for moc and compile)
-HEADERS += \
-    ../common/can_interface.h \
-    ../common/dpu_base.h \
-    ../common/app_config.h \
-    ../common/can_protocol.h
 
 # ============================================================
 # 包含路径
@@ -61,6 +47,9 @@ INCLUDEPATH += \
     $$PWD/src/io \
     $$PWD/src/config \
     $$PWD/../common
+
+ACC20_COMMON_DIR = $$clean_path($$PWD/../common)
+include($$ACC20_COMMON_DIR/acc20_common_link.pri)
 
 # ============================================================
 # 平台特定配置
